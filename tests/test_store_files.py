@@ -1,6 +1,6 @@
 import inspect
 import json
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -71,8 +71,11 @@ def test_as_tool_scopes_candidates_before_reranking(tmp_path):
         assert sorted(texts) == ["Latches reserved.", "Latches shipped."]
         return [float("shipped" in text) for text in texts]
 
-    orders = store.as_tool(top_k=1, attributes_filter="kind = 'orders'", reranker=score)
-    quotes = store.as_tool(attributes_filter="kind = 'quotes'")
+    kinds = ["orders"]
+    scope = MappingProxyType({"type": "in", "key": "kind", "value": kinds})
+    orders = store.as_tool(top_k=1, attributes_filter=scope, reranker=score)
+    kinds[0] = "quotes"
+    quotes = store.as_tool(attributes_filter=scope)
     assert [h["text"] for h in json.loads(orders("latches"))] == ["Latches shipped."]
     assert [h["text"] for h in json.loads(quotes("latches"))] == [
         "Latches are available."

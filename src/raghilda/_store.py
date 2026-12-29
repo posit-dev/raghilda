@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import threading
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from typing import Any, Generic, Literal, TypeVar
@@ -15,6 +15,15 @@ from .reranker import Reranker
 
 TDocument_co = TypeVar("TDocument_co", bound=Document, covariant=True)
 _RECENT_INGEST_ORIGIN_WINDOW = 10_000
+
+
+def _snapshot_filter(value: Any) -> Any:
+    # Even read-only mappings can be live views of mutable filter data.
+    if isinstance(value, Mapping):
+        return {key: _snapshot_filter(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_snapshot_filter(item) for item in value]
+    return value
 
 
 @dataclass(frozen=True)
@@ -251,7 +260,8 @@ class BaseStore(ABC):
         top_k
             Maximum number of chunks to select per call.
         attributes_filter
-            Limit retrieval to matching attributes before reranking.
+            Limit retrieval to matching attributes before reranking. The tool
+            captures the filter when it is created.
         reranker
             Optional scoring callable passed to `retrieve()`.
 
@@ -262,6 +272,7 @@ class BaseStore(ABC):
             with text, context, origin and available source offsets. Origins
             can include absolute file paths.
         """
+        scope = _snapshot_filter(attributes_filter)
 
         def search_files(query: str) -> str:
             """Search indexed documents for relevant passages. Cite their sources.
@@ -274,7 +285,7 @@ class BaseStore(ABC):
             chunks = self.retrieve(
                 query,
                 top_k=top_k,
-                attributes_filter=attributes_filter,
+                attributes_filter=scope,
                 reranker=reranker,
             )
             passages = []
