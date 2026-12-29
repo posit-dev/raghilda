@@ -32,9 +32,6 @@
 
 ### Changed
 
-- `store.ingest()` now runs on the calling thread when `max_workers=1` (the
-  default). Interrupting `from_files()` no longer leaves a background worker
-  writing to the store.
 - `OpenAIStore.size()` counts successfully indexed files. Pending, failed and
   cancelled uploads no longer contribute to the count.
 - DuckDB and PostgreSQL combine vector and keyword results using weighted
@@ -43,6 +40,8 @@
 
 ### Fixed
 
+- Interrupting `ingest()` or `from_files()` waits for active writes to finish
+  before returning control to the caller.
 - OpenAI stores now report failed or cancelled indexing jobs, keep any
   previously indexed version and allow retrying the same document.
 - `EmbeddingNVIDIA` now appears in the API reference.

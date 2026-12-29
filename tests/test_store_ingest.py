@@ -145,10 +145,7 @@ class _CancelledSiblingStore(BaseStore):
         return 0
 
 
-@pytest.mark.parametrize("max_workers", [1, 2])
-def test_base_store_ingest_returns_summary_and_applies_prepare_before_upsert(
-    max_workers: int,
-) -> None:
+def test_base_store_ingest_returns_summary_and_applies_prepare_before_upsert() -> None:
     store = _RecordingStore()
     main_thread_id = threading.get_ident()
     documents = [
@@ -165,15 +162,12 @@ def test_base_store_ingest_returns_summary_and_applies_prepare_before_upsert(
         store.prepare_thread_ids[document.origin] = threading.get_ident()
         return replace(document, content=document.content + "\nprepared")
 
-    summary = store.ingest(documents, prepare=prepare, max_workers=max_workers)
+    summary = store.ingest(documents, prepare=prepare, max_workers=2)
 
     assert summary == IngestSummary(inserted=1, replaced=0, skipped=1)
     assert set(store.prepare_thread_ids) == {"doc-1", "doc-3"}
-    assert store.upsert_thread_ids == store.prepare_thread_ids
-    if max_workers == 1:
-        assert set(store.prepare_thread_ids.values()) == {main_thread_id}
-    else:
-        assert set(store.prepare_thread_ids.values()).isdisjoint({main_thread_id})
+    assert set(store.upsert_thread_ids) == {"doc-1", "doc-3"}
+    assert set(store.prepare_thread_ids.values()).isdisjoint({main_thread_id})
 
 
 def test_base_store_ingest_runs_prepare_in_worker_pool_concurrently() -> None:
@@ -365,16 +359,22 @@ def test_base_store_ingest_ignores_cancelled_sibling_when_worker_failed(
         store.ingest(documents, max_workers=2)
 
 
-def test_base_store_ingest_propagates_worker_cancelled_error() -> None:
+@pytest.mark.parametrize("error", [CancelledError, KeyboardInterrupt])
+def test_base_store_ingest_stops_worker_before_propagating_error(
+    error: type[BaseException],
+) -> None:
     store = _RecordingStore()
     documents = [MarkdownDocument(origin="doc-1", content="# One")]
 
-    def prepare(document: MarkdownDocument) -> MarkdownDocument:
-        del document
-        raise CancelledError("prepare cancelled")
+    workers: list[threading.Thread] = []
 
-    with pytest.raises(CancelledError, match="prepare cancelled"):
-        store.ingest(documents, prepare=prepare, max_workers=1)
+    def prepare(document: MarkdownDocument) -> MarkdownDocument:
+        workers.append(threading.current_thread())
+        raise error("prepare cancelled")
+
+    with pytest.raises(error, match="prepare cancelled"):
+        store.ingest(documents, prepare=prepare)
+    assert not workers[0].is_alive()
 
 
 def test_postgresql_store_ingest_serializes_upsert_calls() -> None:
