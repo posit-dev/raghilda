@@ -851,15 +851,25 @@ class DuckDBStore(BaseStore):
         Sequence[RetrievedDuckDBMarkdownChunk]
             The retrieved chunks with their relevance metrics.
         """
-        hybrid = self.metadata.embed is not None
-        limit = candidate_count(top_k, reranker, hybrid=hybrid)
-        chunks = self.retrieve_bm25(text, limit, attributes_filter=attributes_filter)
-        # Unfiltered DuckDB BM25 results can include rows with no keyword match.
-        chunks = [chunk for chunk in chunks if chunk.metrics[0].value is not None]
-        if hybrid:
-            vectors = self.retrieve_vss(
+        embed = self.metadata.embed
+        limit = candidate_count(top_k, reranker, hybrid=embed is not None)
+        # Embed outside the lock, then read both rankings together so an
+        # upsert cannot mix chunks from two versions of the same document.
+        vector = (
+            embed.embed([text], EmbedInputType.QUERY)[0] if embed is not None else None
+        )
+        with self._db_lock:
+            chunks = self.retrieve_bm25(
                 text, limit, attributes_filter=attributes_filter
             )
+            vectors = (
+                self.retrieve_vss(vector, limit, attributes_filter=attributes_filter)
+                if vector is not None
+                else None
+            )
+        # Unfiltered DuckDB BM25 results can include rows with no keyword match.
+        chunks = [chunk for chunk in chunks if chunk.metrics[0].value is not None]
+        if vectors is not None:
             chunks = fuse(chunks, vectors)
 
         return select_chunks(
@@ -918,19 +928,22 @@ class DuckDBStore(BaseStore):
             attributes_filter,
             allowed_columns=allowed_filter_columns,
         )
-        where_clause = f"WHERE {compiled_filter}" if compiled_filter else ""
         attribute_select = _attributes_select_clause(
             alias="e", attributes_schema=self.metadata.attributes_schema
         )
         query_vector = f"[{','.join(str(x) for x in query)}]::FLOAT[{len(query)}]"
 
+        # Documents written while the provider was unavailable can still
+        # match by keyword, but have no vector to compare.
         if compiled_filter is None:
+            where_clause = ""
             source_sql = f"""
             (
                 SELECT
                     *,
                     {func}(embedding, {query_vector}) AS metric_value
                 FROM embeddings
+                WHERE embedding IS NOT NULL
                 ORDER BY metric_value {order}
                 LIMIT {top_k}
             ) AS e
@@ -938,6 +951,7 @@ class DuckDBStore(BaseStore):
             metric_value_sql = "e.metric_value"
         else:
             source_sql = "embeddings e"
+            where_clause = f"WHERE e.embedding IS NOT NULL AND ({compiled_filter})"
             metric_value_sql = f"{func}(e.embedding, {query_vector})"
 
         sql = f"""

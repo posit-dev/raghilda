@@ -21,6 +21,7 @@ from raghilda._duckdb_store import (
 from raghilda._embedding import EmbeddingProvider, EmbedInputType
 from raghilda._openai_store import _normalize_openai_attributes
 from raghilda.chunk import MarkdownChunk, RetrievedChunk
+from raghilda.chunker import MarkdownChunker
 from raghilda.document import MarkdownDocument
 from raghilda.embedding import EmbeddingOpenAI
 from raghilda.store import DuckDBStore, OpenAIStore
@@ -702,6 +703,41 @@ class TestDuckDBStore:
         assert {m.name: m.value for m in results[0].metrics}["rerank"] == 1.0
         assert "bm25" not in {m.name for m in results[0].metrics}
 
+    def test_retrieve_uses_one_document_version_when_embedding_the_query(self):
+        def replace(text):
+            doc = MarkdownDocument(origin="order", content=text)
+            store.upsert(doc.to_chunked([_get_markdown_chunk(doc, 0, len(text))]))
+            store.build_index("bm25")
+
+        class Embedding(CountingEmbedding):
+            def embed(self, x, input_type=EmbedInputType.DOCUMENT):
+                if input_type == EmbedInputType.QUERY:
+                    replace("order placed")
+                return super().embed(x, input_type)
+
+        store = DuckDBStore.create(":memory:", embed=Embedding())
+        replace("latch quote is outdated")
+        assert [hit.text for hit in store.retrieve("latch")] == ["order placed"]
+
+    def test_retrieve_breaks_equal_fusion_scores_by_keyword_rank(self):
+        # BM25 prefers shorter documents here. Move the longest one to
+        # the front of the vector ranking and keep the others in order.
+        texts = ["latch" + " part" * i for i in range(1, 6)]
+        positions = {text: i for i, text in enumerate([texts[-1], *texts[:-1]])}
+
+        class Embedding(CountingEmbedding):
+            def embed(self, x, input_type=EmbedInputType.DOCUMENT):
+                return [[1.0, float(positions.get(text, 0))] for text in x]
+
+        store = DuckDBStore.create(":memory:", embed=Embedding())
+        for text in texts:
+            doc = MarkdownDocument(origin=text, content=text)
+            store.upsert(doc.to_chunked([_get_markdown_chunk(doc, 0, len(text))]))
+        store.build_index("bm25")
+
+        # Keyword/vector ranks (1, 2) and (5, 1) both score 7/6.
+        assert store.retrieve("latch", top_k=1)[0].text == texts[0]
+
     def test_retrieve_skips_unmatched_keywords(self, store_with_docs):
         store_with_docs.build_index("bm25")
         assert (
@@ -709,6 +745,28 @@ class TestDuckDBStore:
             == []
         )
         assert [c.text for c in store_with_docs.retrieve("document")] == ["document"]
+
+    def test_missing_embedding_only_receives_keyword_credit(self, tmp_path):
+        chunker = MarkdownChunker()
+        path = tmp_path / "parts.duckdb"
+        store = DuckDBStore.create(path, embed=CountingEmbedding())
+        doc = MarkdownDocument(origin="vector", content="fastener")
+        store.upsert(chunker.chunk(doc))
+
+        # CountingEmbedding isn't registered, so this writer has no provider.
+        writer = DuckDBStore.connect(path)
+        doc = MarkdownDocument(origin="keyword", content="latch")
+        writer.upsert(chunker.chunk(doc))
+        writer.con.close()
+        store.build_index("bm25")
+
+        hits = store.retrieve("latch", top_k=2)
+        assert [hit.origin for hit in hits] == ["vector", "keyword"]
+        assert [m.name for m in hits[1].metrics] == ["bm25", "rrf"]
+        assert (
+            store.retrieve_vss("latch", 1, attributes_filter="origin = 'keyword'") == []
+        )
+        store.con.close()
 
     def test_retrieve_merges_only_selected_hits_in_relevance_order(self, store):
         doc = MarkdownDocument(

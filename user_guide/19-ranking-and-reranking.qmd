@@ -120,5 +120,6 @@ After selecting up to `top_k` chunks, DuckDB, PostgreSQL and ChromaDB merge
 overlapping selections from the same document by default. This can leave you
 with fewer than `top_k` passages. A merged passage takes its best chunk's
 rank. It keeps the first heading in document order and combines the source
-spans, metrics, chunk IDs and attribute values. Use `deoverlap=False` for
-individual chunks. OpenAI manages its own chunks.
+spans, metrics and chunk IDs. DuckDB and ChromaDB also combine attribute
+values in document order. Use `deoverlap=False` for individual chunks.
+OpenAI manages its own chunks.
