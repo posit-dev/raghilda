@@ -373,6 +373,11 @@ class OpenAIStore(BaseStore):
             for entry in self._iter_vector_store_files():
                 if not self._matches_existing_origin(entry, document.origin):
                     continue
+                # A previous call may have lost its connection while polling.
+                if entry.status == "in_progress":
+                    entry = self.client.vector_stores.files.poll(
+                        file_id=entry.id, vector_store_id=self.store_id
+                    )
                 if entry.status == "completed":
                     indexed_files.append(entry)
                 elif entry.status in ("failed", "cancelled"):

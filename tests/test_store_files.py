@@ -124,6 +124,27 @@ def test_openai_from_files_reports_indexing_failure_and_allows_retry(
     files.delete.assert_called_once_with(file_id=failed.id, vector_store_id="vs_123")
 
 
+def test_openai_retry_resumes_pending_upload(openai_client):
+    store = OpenAIStore(client=openai_client, store_id="vs_123")
+    memo = MarkdownDocument(origin="memo", content="Birch only.")
+    files = openai_client.vector_stores.files
+    files.upload_and_poll.side_effect = TimeoutError
+    with pytest.raises(TimeoutError):
+        store.upsert(memo)
+
+    attributes = files.upload_and_poll.call_args.kwargs["attributes"]
+    files.upload_and_poll.side_effect = None
+    files.list.return_value.data = [
+        SimpleNamespace(id="pending", status="in_progress", attributes=attributes)
+    ]
+    files.poll.return_value = SimpleNamespace(
+        id="pending", status="completed", attributes=attributes
+    )
+    openai_client.files.content.return_value.content = memo.content
+    assert store.upsert(memo).action == "skipped"
+    files.upload_and_poll.assert_called_once()
+
+
 def test_openai_retry_replaces_the_last_indexed_document(openai_client):
     store = OpenAIStore(client=openai_client, store_id="vs_123")
     original = MarkdownDocument(origin="memo", content="Birch only.")
