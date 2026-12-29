@@ -41,6 +41,15 @@ def pg_con():
     con.close()
 
 
+def test_postgres_from_files(tmp_path, pg_con):
+    memo = tmp_path / "approval.md"
+    memo.write_text("Engineering approved the Birch assembly.")
+    store = PostgreSQLStore.from_files(memo, con=pg_con)
+    hit = store.retrieve("engineering", top_k=1)[0]
+    assert hit.origin == memo.resolve().as_uri()
+    assert hit.text == memo.read_text()
+
+
 def test_create_store(pg_con):
     store = PostgreSQLStore.create(
         con=pg_con,

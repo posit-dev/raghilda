@@ -34,10 +34,13 @@ from ._embedding import (
     EmbedInputType,
     embedding_from_config,
 )
+from ._files import FileAttributes, read_files
 from ._ranking import candidate_count, select_chunks
 from ._store import BaseStore, WriteResult
 from ._store_metadata import AttributesStoreMetadata, attributes_schema_from_spec
 from .chunk import Chunk, MarkdownChunk, Metric, RetrievedChunk
+from .chunker import MarkdownChunker
+from .crawl import RootsInput
 from .document import ChunkedMarkdownDocument, Document
 from .reranker import Reranker
 
@@ -411,6 +414,42 @@ class ChromaDBStore(BaseStore):
     chunks = store.retrieve("hello world", top_k=3)
     ```
     """
+
+    @classmethod
+    def from_files(
+        cls,
+        paths: RootsInput,
+        *,
+        location: str | Path | None = None,
+        name: str | None = None,
+        embed: EmbeddingProvider | ChromaEmbeddingFunction | None = None,
+        attributes: AttributesSchemaSpec | None = None,
+        file_attributes: FileAttributes | None = None,
+    ) -> ChromaDBStore:
+        """Create a ChromaDB collection and index local files with MarkdownChunker.
+
+        Parameters
+        ----------
+        paths
+            A file, directory or sequence of paths. Directories are searched
+            recursively for Markdown, text and PDF files. Install `raghilda[pdf]`
+            for PDF conversion.
+        location
+            Directory for persistent storage. The default is in memory.
+        name
+            Name of the new collection.
+        embed
+            A raghilda embedding provider or ChromaDB embedding function.
+            Defaults to ChromaDB's embedding function.
+        attributes
+            Optional attribute schema as in `create()`.
+        file_attributes
+            Function mapping the resolved path of a file to its attributes.
+        """
+        documents = read_files(paths, file_attributes)
+        store = cls.create(location, name=name, embed=embed, attributes=attributes)
+        store.ingest(documents, prepare=MarkdownChunker().chunk)
+        return store
 
     @staticmethod
     def create(

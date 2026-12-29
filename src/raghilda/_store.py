@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import threading
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Sequence
@@ -231,6 +232,67 @@ class BaseStore(ABC):
         Sequence[RetrievedChunk]
             The most similar chunks, ordered by relevance.
         """
+
+    def as_tool(
+        self,
+        *,
+        top_k: int = 5,
+        attributes_filter: AttributeFilter | None = None,
+        reranker: Reranker | None = None,
+    ) -> Callable[[str], str]:
+        """Return a search function that a tool-calling model can use.
+
+        Register the callable with `chat.register_tool(store.as_tool())` in
+        chatlas, or call it directly. Only the query is exposed to the model.
+        Keep the store open while the tool is in use.
+
+        Parameters
+        ----------
+        top_k
+            Maximum number of chunks to select per call.
+        attributes_filter
+            Limit retrieval to matching attributes before reranking.
+        reranker
+            Optional scoring callable passed to `retrieve()`.
+
+        Returns
+        -------
+        Callable
+            A function `search_files(query: str) -> str` returning JSON passages
+            with text, context, origin and available source offsets. Origins
+            can include absolute file paths.
+        """
+
+        def search_files(query: str) -> str:
+            """Search indexed documents for relevant passages. Cite their sources.
+
+            Parameters
+            ----------
+            query
+                The question or search terms.
+            """
+            chunks = self.retrieve(
+                query,
+                top_k=top_k,
+                attributes_filter=attributes_filter,
+                reranker=reranker,
+            )
+            passages = []
+            for chunk in chunks:
+                passage: dict[str, Any] = {
+                    "text": chunk.text,
+                    "origin": chunk.origin,
+                    "context": chunk.context,
+                }
+                # Hosted results have no source chunk IDs or document offsets.
+                if chunk.chunk_ids:
+                    passage.update(
+                        start_index=chunk.start_index, end_index=chunk.end_index
+                    )
+                passages.append(passage)
+            return json.dumps(passages, ensure_ascii=False)
+
+        return search_files
 
     @abstractmethod
     def size(self) -> int:

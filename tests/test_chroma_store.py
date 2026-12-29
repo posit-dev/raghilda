@@ -178,6 +178,20 @@ def test_create_store_uses_chroma_default_embedding_when_embed_is_none():
     assert "embedding_function" not in captured_kwargs
 
 
+def test_chroma_from_files(tmp_path):
+    memo = tmp_path / "memo.md"
+    memo.write_text("The Alder assembly needs testing.")
+    store = ChromaDBStore.from_files(
+        memo,
+        location=":memory:",
+        name="chroma_from_files",
+        embed=DummyEmbeddingFunction(),
+    )
+    hit = store.retrieve("Alder", top_k=1)[0]
+    assert hit.origin == memo.resolve().as_uri()
+    assert hit.text == memo.read_text()
+
+
 def test_insert_and_retrieve():
     store = ChromaDBStore.create(
         location=":memory:",

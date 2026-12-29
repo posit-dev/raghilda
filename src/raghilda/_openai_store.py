@@ -21,9 +21,11 @@ from ._attributes import (
     merge_attribute_values,
     normalize_attributes_spec,
 )
+from ._files import FileAttributes, read_files
 from ._ranking import candidate_count, select_chunks
 from ._store import BaseStore, WriteResult
 from .chunk import MarkdownChunk, Metric, RetrievedChunk
+from .crawl import RootsInput
 from .document import ChunkedDocument, Document, MarkdownDocument
 from .reranker import Reranker
 
@@ -146,6 +148,52 @@ class OpenAIStore(BaseStore):
     chunks = store.retrieve("greeting", top_k=5)
     ```
     """
+
+    @classmethod
+    def from_files(
+        cls,
+        paths: RootsInput,
+        *,
+        name: str,
+        attributes: AttributesSchemaSpec | None = None,
+        file_attributes: FileAttributes | None = None,
+        api_key: str | None = None,
+        base_url: str = "https://api.openai.com/v1",
+    ) -> "OpenAIStore":
+        """Create a hosted store and upload local documents for indexing.
+
+        Uploads the converted Markdown, file origins and attributes to OpenAI.
+        OpenAI splits and embeds the documents.
+
+        Parameters
+        ----------
+        paths
+            A file, directory or sequence of paths. Directories are searched
+            recursively for Markdown, text and PDF files. Install `raghilda[pdf]`
+            for PDF conversion.
+        name
+            Name of the new vector store.
+        attributes
+            Optional attribute schema as in `create()`.
+        file_attributes
+            Function mapping the resolved path of a file to its attributes.
+        api_key
+            Defaults to the `OPENAI_API_KEY` environment variable.
+        base_url
+            Base URL for the OpenAI API.
+        """
+        documents = read_files(paths, file_attributes)
+        store = cls.create(
+            name=name, attributes=attributes, api_key=api_key, base_url=base_url
+        )
+        try:
+            store.ingest(documents)
+        except Exception as error:
+            error.add_note(
+                f"Created OpenAI vector store {store.store_id} before ingestion failed."
+            )
+            raise
+        return store
 
     @staticmethod
     def create(
@@ -393,6 +441,13 @@ class OpenAIStore(BaseStore):
             uploaded_file_id = getattr(uploaded_file, "id", None)
             if uploaded_file_id is None:
                 raise ValueError("OpenAI upload response missing file id.")
+            # The SDK returns failed jobs from upload_and_poll(). Check before
+            # removing any previously indexed version of this document.
+            if getattr(uploaded_file, "status", None) in ("failed", "cancelled"):
+                message = f"OpenAI indexing {uploaded_file.status} for {document.origin} ({uploaded_file_id})"
+                if uploaded_file.last_error is not None:
+                    message += f". {uploaded_file.last_error.message}"
+                raise RuntimeError(message)
             if existing_files:
                 try:
                     for vector_store_file in existing_files:
@@ -456,6 +511,8 @@ class OpenAIStore(BaseStore):
         expected_content_hash: str,
         expected_user_attributes: Mapping[str, str | int | float | bool],
     ) -> bool:
+        if getattr(vector_store_file, "status", None) in ("failed", "cancelled"):
+            return False
         attributes = dict(getattr(vector_store_file, "attributes", None) or {})
         if (
             attributes.get(_INTERNAL_CONTENT_HASH_ATTRIBUTE_KEY)

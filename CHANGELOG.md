@@ -15,6 +15,12 @@
 
 ### Added
 
+- Create a searchable store from local files with `from_files()`. DuckDB,
+  PostgreSQL, ChromaDB and OpenAI accept Markdown, plain text and PDF files.
+  Install `raghilda[pdf]` for PDF conversion.
+- `store.as_tool()` returns a Python function you can register with chatlas.
+  Set the result limit, attribute filter and optional reranker when you
+  create the tool. The model supplies only a query.
 - All stores accept a query-time `reranker=` callable in `retrieve()`.
   `RerankerSentenceTransformers` runs a cross-encoder locally using the existing
   `sentence-transformers` extra.
@@ -32,6 +38,8 @@
 
 ### Fixed
 
+- OpenAI stores now report failed or cancelled indexing jobs, keep any
+  previously indexed version and allow retrying the same document.
 - `EmbeddingNVIDIA` now appears in the API reference.
 
 ## 0.2.1
