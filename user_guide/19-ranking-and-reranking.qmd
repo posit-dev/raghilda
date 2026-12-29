@@ -3,9 +3,53 @@ title: Ranking and reranking
 guide-section: Using Your Store
 ---
 
-A buyer needs to know how many latches a supplier has reserved. Both a quote
-and an order confirmation mention the part. Only the confirmation says how
-many units the supplier has set aside.
+`retrieve()` ranks matches even when you don't supply a reranker. For example,
+`store.retrieve("latches", top_k=2)` selects up to two chunks in total.
+Both can come from the same search.
+
+## How the default ranking works
+
+DuckDB and PostgreSQL use keyword search alone when `embed=None`. With
+embeddings, they also search by meaning. They combine the two rankings
+using **weighted reciprocal rank fusion** (RRF). A chunk found by both
+searches appears once and gets credit for both matches.
+
+Suppose you search for `"latches"` in three purchasing documents, each
+with one chunk. With `top_k=2`, each search can contribute up to 20
+candidates, so all three documents can compete for the two places.
+
+| Document           | Vector rank | Keyword rank | Combined score |
+|--------------------|------------:|-------------:|---------------:|
+| Stock list         |           1 |            1 |          1.500 |
+| Order confirmation |           3 |            2 |          0.833 |
+| Lock catalog       |           2 |            — |          0.667 |
+
+You get the **stock list** and the **order confirmation**. The confirmation
+ranks third in vector search, but its keyword match puts it ahead of the
+lock catalog in the combined ranking.
+
+The score uses each chunk's position in the two lists, starting at 1.
+Vector rank gets twice the weight of keyword rank. A missing match
+contributes zero, and keyword rank breaks ties.
+
+```text
+rrf = 2 / (1 + vector_rank) + 1 / (1 + keyword_rank)
+```
+
+The confirmation scores `2 / 4 + 1 / 3`, while the catalog scores only
+`2 / 3`. You can inspect the original scores and the combined `rrf` score
+in each result's `metrics`. ChromaDB and OpenAI use their own rankings.
+
+## Rerank with a local model
+
+If you pass a `reranker`, it scores all the candidates before `retrieve()`
+applies `top_k`. Its scores determine the final order. A tie preserves the
+previous order.
+
+For example, a buyer needs to know how many latches a supplier has reserved.
+Both a quote and an order confirmation mention the part. Only the
+confirmation says how many units the supplier has set aside. Start with
+a store that uses keyword search alone.
 
 ```{python}
 #| warning: false
@@ -28,8 +72,6 @@ for hit in store.retrieve(question, top_k=2):
     print(hit.origin, hit.text)
 ```
 
-## Rerank with a local model
-
 Keyword search puts the short quote first. A cross-encoder reads the question
 and each candidate passage together. It can pick up on the connection
 between “reserved” and “set aside.” Install the
@@ -51,14 +93,13 @@ print(hits[0].origin, hits[0].text)
 Here the default model puts the confirmation first, so the buyer sees the
 28 reserved latches. The first run downloads the model. You can also pass a
 model name or local directory to `RerankerSentenceTransformers(model=...)`.
-Create the reranker
-once and reuse it. You can try different models on the same index, including
-after reopening a store. Compare the results and response times on questions
-your users ask before choosing a model.
+Create the reranker once and reuse it. You can try different models on the
+same index, including after reopening a store. Compare the results and response
+times on questions your users ask before choosing a model.
 
 To use another scoring service or model, pass a function. It receives the
 question and a list of candidate texts. Return one finite score per text in
-the same order. Higher scores rank first. A tie preserves the previous order.
+the same order. Higher scores rank first.
 
 ```{python}
 def prefer_phrase(query: str, texts: list[str]) -> list[float]:
@@ -68,26 +109,16 @@ hits = store.retrieve("latches for your order", top_k=1, reranker=prefer_phrase)
 print(hits[0].text)
 ```
 
-## How passages are selected
+## How many passages are returned?
 
-1. The store applies any [attribute filter](attribute-filters.qmd) before
-   ranking. Each search considers up to `max(20, top_k)` chunks when combining
-   searches or reranking. A reranker can only reorder those candidates.
-2. DuckDB and PostgreSQL use keyword search alone when `embed=None`. With an
-   embedding provider, they combine vector and keyword ranks. A chunk found
-   by both methods appears once and keeps both scores. ChromaDB and OpenAI
-   start with their own rankings.
-3. If you supply a reranker, it scores the candidates. The store then selects
-   up to `top_k` chunks in total.
-4. DuckDB, PostgreSQL and ChromaDB merge overlapping selections from the same
-   document by default. A merged passage takes its best chunk's rank. It
-   keeps the first heading in document order and combines the source spans,
-   metrics, chunk IDs and attribute values. Use `deoverlap=False` for individual
-   chunks. OpenAI manages its own chunks.
+The store applies any [attribute filter](attribute-filters.qmd) first.
+When combining searches or reranking, each search supplies up to
+`max(20, top_k)` candidates. A reranker can only reorder those candidates.
+Its score appears as `rerank` in each result's `metrics`.
 
-Each hit's `metrics` records the scores that led to its selection. For hybrid
-search, the `rrf` score adds `2 / (1 + vector_rank)` and
-`1 / (1 + keyword_rank)`, starting at rank 1. A missing match contributes
-zero. Keyword rank breaks ties. This lets the store use both rankings even
-though the two methods measure relevance on different scales. An optional
-reranker adds a separate `rerank` score.
+After selecting up to `top_k` chunks, DuckDB, PostgreSQL and ChromaDB merge
+overlapping selections from the same document by default. This can leave you
+with fewer than `top_k` passages. A merged passage takes its best chunk's
+rank. It keeps the first heading in document order and combines the source
+spans, metrics, chunk IDs and attribute values. Use `deoverlap=False` for
+individual chunks. OpenAI manages its own chunks.

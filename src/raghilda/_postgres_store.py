@@ -676,9 +676,17 @@ class PostgreSQLStore(BaseStore):
     ) -> list[RetrievedChunk]:
         """Retrieve the most similar chunks to the given text.
 
-        When embeddings are available, combine vector and full-text results
-        using weighted reciprocal rank fusion. Each search considers up to
-        `max(20, top_k)` candidates for fusion or reranking. Filters apply first.
+        Without embeddings the store uses full-text search alone. With embeddings,
+        it combines vector and keyword rankings using weighted reciprocal
+        rank fusion. A chunk found by both searches appears once and gets
+        credit for both matches. Vector rank gets twice the weight of keyword
+        rank. See [Ranking and reranking](../user-guide/ranking-and-reranking.qmd)
+        for a worked example.
+
+        Filters apply first. When combining searches or reranking, each search
+        supplies up to `max(20, top_k)` candidates. By default (`reranker=None`),
+        the store selects up to `top_k` chunks in rank order. If you supply a
+        reranker, its scores determine the order before the limit is applied.
 
         Parameters
         ----------
