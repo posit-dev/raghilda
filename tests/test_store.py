@@ -21,6 +21,7 @@ from raghilda._duckdb_store import (
 from raghilda._embedding import EmbeddingProvider, EmbedInputType
 from raghilda._openai_store import _normalize_openai_attributes
 from raghilda.chunk import MarkdownChunk, RetrievedChunk
+from raghilda.chunker import MarkdownChunker
 from raghilda.document import MarkdownDocument
 from raghilda.embedding import EmbeddingOpenAI
 from raghilda.store import DuckDBStore, OpenAIStore
@@ -744,6 +745,28 @@ class TestDuckDBStore:
             == []
         )
         assert [c.text for c in store_with_docs.retrieve("document")] == ["document"]
+
+    def test_missing_embedding_only_receives_keyword_credit(self, tmp_path):
+        chunker = MarkdownChunker()
+        path = tmp_path / "parts.duckdb"
+        store = DuckDBStore.create(path, embed=CountingEmbedding())
+        doc = MarkdownDocument(origin="vector", content="fastener")
+        store.upsert(chunker.chunk(doc))
+
+        # CountingEmbedding isn't registered, so this writer has no provider.
+        writer = DuckDBStore.connect(path)
+        doc = MarkdownDocument(origin="keyword", content="latch")
+        writer.upsert(chunker.chunk(doc))
+        writer.con.close()
+        store.build_index("bm25")
+
+        hits = store.retrieve("latch", top_k=2)
+        assert [hit.origin for hit in hits] == ["vector", "keyword"]
+        assert [m.name for m in hits[1].metrics] == ["bm25", "rrf"]
+        assert (
+            store.retrieve_vss("latch", 1, attributes_filter="origin = 'keyword'") == []
+        )
+        store.con.close()
 
     def test_retrieve_merges_only_selected_hits_in_relevance_order(self, store):
         doc = MarkdownDocument(

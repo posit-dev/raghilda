@@ -883,19 +883,22 @@ class DuckDBStore(BaseStore):
             attributes_filter,
             allowed_columns=allowed_filter_columns,
         )
-        where_clause = f"WHERE {compiled_filter}" if compiled_filter else ""
         attribute_select = _attributes_select_clause(
             alias="e", attributes_schema=self.metadata.attributes_schema
         )
         query_vector = f"[{','.join(str(x) for x in query)}]::FLOAT[{len(query)}]"
 
+        # Documents written while the provider was unavailable can still
+        # match by keyword, but have no vector to compare.
         if compiled_filter is None:
+            where_clause = ""
             source_sql = f"""
             (
                 SELECT
                     *,
                     {func}(embedding, {query_vector}) AS metric_value
                 FROM embeddings
+                WHERE embedding IS NOT NULL
                 ORDER BY metric_value {order}
                 LIMIT {top_k}
             ) AS e
@@ -903,6 +906,7 @@ class DuckDBStore(BaseStore):
             metric_value_sql = "e.metric_value"
         else:
             source_sql = "embeddings e"
+            where_clause = f"WHERE e.embedding IS NOT NULL AND ({compiled_filter})"
             metric_value_sql = f"{func}(e.embedding, {query_vector})"
 
         sql = f"""

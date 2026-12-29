@@ -797,12 +797,14 @@ class PostgreSQLStore(BaseStore):
             params.extend([text, text, limit])
 
         if vector is not None:
-            where = f"WHERE {compiled_filter}" if compiled_filter else ""
+            where = "embedding IS NOT NULL"
+            if compiled_filter:
+                where += f" AND ({compiled_filter})"
             searches.append(f"""
                 (SELECT {columns}, NULL AS rank,
                         embedding {method.pg_operator} %s::vector AS distance
                  FROM {self._schema}.embeddings
-                 {where}
+                 WHERE {where}
                  ORDER BY distance ASC LIMIT %s)
             """)
             params.extend(["[" + ",".join(str(x) for x in vector) + "]", limit])
