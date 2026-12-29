@@ -145,7 +145,10 @@ class _CancelledSiblingStore(BaseStore):
         return 0
 
 
-def test_base_store_ingest_returns_summary_and_applies_prepare_before_upsert() -> None:
+@pytest.mark.parametrize("max_workers", [1, 2])
+def test_base_store_ingest_returns_summary_and_applies_prepare_before_upsert(
+    max_workers: int,
+) -> None:
     store = _RecordingStore()
     main_thread_id = threading.get_ident()
     documents = [
@@ -162,12 +165,15 @@ def test_base_store_ingest_returns_summary_and_applies_prepare_before_upsert() -
         store.prepare_thread_ids[document.origin] = threading.get_ident()
         return replace(document, content=document.content + "\nprepared")
 
-    summary = store.ingest(documents, prepare=prepare, max_workers=2)
+    summary = store.ingest(documents, prepare=prepare, max_workers=max_workers)
 
     assert summary == IngestSummary(inserted=1, replaced=0, skipped=1)
     assert set(store.prepare_thread_ids) == {"doc-1", "doc-3"}
-    assert set(store.upsert_thread_ids) == {"doc-1", "doc-3"}
-    assert set(store.prepare_thread_ids.values()).isdisjoint({main_thread_id})
+    assert store.upsert_thread_ids == store.prepare_thread_ids
+    if max_workers == 1:
+        assert set(store.prepare_thread_ids.values()) == {main_thread_id}
+    else:
+        assert set(store.prepare_thread_ids.values()).isdisjoint({main_thread_id})
 
 
 def test_base_store_ingest_runs_prepare_in_worker_pool_concurrently() -> None:

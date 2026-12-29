@@ -109,8 +109,10 @@ class BaseStore(ABC):
     ) -> IngestSummary:
         """Prepare and upsert a stream of documents.
 
-        Inputs are consumed lazily and submitted incrementally. After
-        ``prepare`` is applied, recent non-empty string origins are checked for
+        Inputs are consumed lazily. By default, preparation and writes run on
+        the calling thread. Set `max_workers` above one to use a thread pool.
+
+        After `prepare` is applied, recent non-empty string origins are checked for
         duplicates as the stream is consumed. Duplicate detection is best
         effort: a duplicate raises ``ValueError`` when encountered, after any
         writes already in flight complete. No rollback is attempted.
@@ -149,11 +151,22 @@ class BaseStore(ABC):
                 raise CancelledError()
             return self._ingest_upsert(document)
 
+        counts = {"inserted": 0, "replaced": 0, "skipped": 0}
+
+        def record(result: WriteResult[Document]) -> None:
+            if result.action not in counts:
+                raise ValueError(f"Unknown write action: {result.action}")
+            counts[result.action] += 1
+
+        # Keep a single write interruptible by the caller. No worker should
+        # continue using a store after an interrupted from_files() returns.
+        if max_workers == 1:
+            for item in documents:
+                record(process_document(item))
+            return IngestSummary(**counts)
+
         iterator = iter(documents)
         pending = set()
-        inserted = 0
-        replaced = 0
-        skipped = 0
         exhausted = False
         executor = ThreadPoolExecutor(max_workers=max_workers)
         try:
@@ -182,14 +195,7 @@ class BaseStore(ABC):
                 if cancelled_errors and not stop_event.is_set():
                     raise cancelled_errors[0]
                 for result in results:
-                    if result.action == "inserted":
-                        inserted += 1
-                    elif result.action == "replaced":
-                        replaced += 1
-                    elif result.action == "skipped":
-                        skipped += 1
-                    else:
-                        raise ValueError(f"Unknown write action: {result.action}")
+                    record(result)
 
                 while not exhausted and len(pending) < max_workers:
                     try:
@@ -198,7 +204,7 @@ class BaseStore(ABC):
                         exhausted = True
                         continue
                     pending.add(executor.submit(process_document, document))
-        except Exception:
+        except BaseException:
             stop_event.set()
             for future in pending:
                 future.cancel()
@@ -206,11 +212,7 @@ class BaseStore(ABC):
             raise
 
         executor.shutdown(wait=True, cancel_futures=False)
-        return IngestSummary(
-            inserted=inserted,
-            replaced=replaced,
-            skipped=skipped,
-        )
+        return IngestSummary(**counts)
 
     @abstractmethod
     def retrieve(

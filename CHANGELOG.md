@@ -32,6 +32,9 @@
 
 ### Changed
 
+- `store.ingest()` now runs on the calling thread when `max_workers=1` (the
+  default). Interrupting `from_files()` no longer leaves a background worker
+  writing to the store.
 - `OpenAIStore.size()` counts successfully indexed files. Pending, failed and
   cancelled uploads no longer contribute to the count.
 - DuckDB and PostgreSQL combine vector and keyword results using weighted
