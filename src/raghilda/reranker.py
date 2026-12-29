@@ -13,9 +13,9 @@ class RerankerSentenceTransformers:
     """Score query and passage pairs with a local cross-encoder.
 
     Install `raghilda[sentence-transformers]` to use this reranker. Create it
-    once and pass it to `store.retrieve(query, reranker=reranker)` across
-    queries. It loads the model on construction
-    and returns one score per passage, in input order. Higher scores rank first.
+    once and reuse it with `store.retrieve(query, top_k=3, reranker=reranker)`.
+    It loads the model on construction and returns one score per passage,
+    in input order. Higher scores rank first.
 
     Parameters
     ----------
