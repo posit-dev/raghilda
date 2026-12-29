@@ -124,6 +124,17 @@ def test_openai_from_files_reports_indexing_failure_and_allows_retry(
     files.delete.assert_called_once_with(file_id=failed.id, vector_store_id="vs_123")
 
 
+def test_openai_from_files_identifies_store_on_interrupt(openai_client, tmp_path):
+    memo = tmp_path / "memo.md"
+    memo.write_text("Birch only.")
+    interrupt = KeyboardInterrupt()
+    openai_client.vector_stores.files.upload_and_poll.side_effect = interrupt
+    with pytest.raises(KeyboardInterrupt) as error:
+        OpenAIStore.from_files(memo, name="buyers")
+    assert error.value is interrupt
+    assert "vs_123" in error.value.__notes__[0]
+
+
 def test_openai_retry_resumes_pending_upload(openai_client):
     store = OpenAIStore(client=openai_client, store_id="vs_123")
     memo = MarkdownDocument(origin="memo", content="Birch only.")
@@ -163,6 +174,10 @@ def test_openai_retry_replaces_the_last_indexed_document(openai_client):
     with pytest.raises(RuntimeError, match="indexing failed"):
         store.upsert(update)
     files.delete.assert_not_called()
+    openai_client.vector_stores.retrieve.return_value.file_counts = SimpleNamespace(
+        total=2, completed=1, failed=1
+    )
+    assert store.size() == 1
 
     failed.attributes = files.upload_and_poll.call_args.kwargs["attributes"]
     files.list.return_value.data = [indexed, failed]

@@ -32,6 +32,8 @@
 
 ### Changed
 
+- `OpenAIStore.size()` counts successfully indexed files. Pending, failed and
+  cancelled uploads no longer contribute to the count.
 - DuckDB and PostgreSQL combine vector and keyword results using weighted
   reciprocal rank fusion. DuckDB, PostgreSQL and ChromaDB merge overlaps
   after selection and keep each passage at its best matching chunk's rank.

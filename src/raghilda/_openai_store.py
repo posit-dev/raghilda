@@ -163,7 +163,9 @@ class OpenAIStore(BaseStore):
         """Create a hosted store and upload local documents for indexing.
 
         Uploads the converted Markdown, file origins and attributes to OpenAI.
-        OpenAI splits and embeds the documents.
+        OpenAI splits and embeds the documents. If ingestion fails or you
+        interrupt it after store creation, the exception includes the store
+        ID for use with `OpenAIStore.connect()`.
 
         Parameters
         ----------
@@ -188,9 +190,9 @@ class OpenAIStore(BaseStore):
         )
         try:
             store.ingest(documents)
-        except Exception as error:
+        except BaseException as error:
             error.add_note(
-                f"Created OpenAI vector store {store.store_id} before ingestion failed."
+                f"Created OpenAI vector store {store.store_id} before ingestion stopped."
             )
             raise
         return store
@@ -605,10 +607,11 @@ class OpenAIStore(BaseStore):
 
         return select_chunks(text, chunks, top_k, reranker=reranker, deoverlap=False)
 
-    def size(self):
+    def size(self) -> int:
+        """Count files that OpenAI has finished indexing successfully."""
         return self.client.vector_stores.retrieve(
             vector_store_id=self.store_id
-        ).file_counts.total
+        ).file_counts.completed
 
     def _iter_vector_store_files(self):
         page = self.client.vector_stores.files.list(
