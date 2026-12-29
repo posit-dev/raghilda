@@ -702,6 +702,22 @@ class TestDuckDBStore:
         assert {m.name: m.value for m in results[0].metrics}["rerank"] == 1.0
         assert "bm25" not in {m.name for m in results[0].metrics}
 
+    def test_retrieve_uses_one_document_version_when_embedding_the_query(self):
+        def replace(text):
+            doc = MarkdownDocument(origin="order", content=text)
+            store.upsert(doc.to_chunked([_get_markdown_chunk(doc, 0, len(text))]))
+            store.build_index("bm25")
+
+        class Embedding(CountingEmbedding):
+            def embed(self, x, input_type=EmbedInputType.DOCUMENT):
+                if input_type == EmbedInputType.QUERY:
+                    replace("order placed")
+                return super().embed(x, input_type)
+
+        store = DuckDBStore.create(":memory:", embed=Embedding())
+        replace("latch quote is outdated")
+        assert [hit.text for hit in store.retrieve("latch")] == ["order placed"]
+
     def test_retrieve_skips_unmatched_keywords(self, store_with_docs):
         store_with_docs.build_index("bm25")
         assert (

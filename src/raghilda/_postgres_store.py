@@ -668,15 +668,12 @@ class PostgreSQLStore(BaseStore):
         list[RetrievedChunk]
             The retrieved chunks with their relevance metrics.
         """
-        hybrid = self._metadata.get("embed") is not None
-        limit = candidate_count(top_k, reranker, hybrid=hybrid)
-        chunks = self.retrieve_fts(text, limit, attributes_filter=attributes_filter)
-        if hybrid:
-            vectors = self.retrieve_vss(
-                text, limit, attributes_filter=attributes_filter
-            )
-            chunks = fuse(chunks, vectors)
-
+        embed: EmbeddingProvider | None = self._metadata.get("embed")
+        limit = candidate_count(top_k, reranker, hybrid=embed is not None)
+        vector = (
+            embed.embed([text], EmbedInputType.QUERY)[0] if embed is not None else None
+        )
+        chunks = self._search(limit, attributes_filter, text=text, vector=vector)
         return select_chunks(
             text, chunks, top_k, reranker=reranker, deoverlap=deoverlap
         )
@@ -708,61 +705,7 @@ class PostgreSQLStore(BaseStore):
         list[RetrievedChunk]
             The matching chunks ranked by ts_rank score.
         """
-        compiled_filter = compile_filter_to_sql(
-            attributes_filter,
-            allowed_columns=self._filterable_columns(),
-            column_expr=pg_column_expression,
-        )
-        where_clause = "WHERE e.fts_search_vector @@ plainto_tsquery('simple', %s)"
-        if compiled_filter:
-            where_clause += f" AND ({compiled_filter})"
-
-        sql = f"""
-            SELECT
-                d.origin,
-                e.start_index,
-                e.end_index,
-                e.char_count,
-                e.context,
-                e.chunk_id,
-                SUBSTRING(d.text FROM e.start_index + 1 FOR e.end_index - e.start_index) AS chunk_text,
-                ts_rank(e.fts_search_vector, plainto_tsquery('simple', %s)) AS rank
-            FROM {self._schema}.embeddings e
-            JOIN {self._schema}.documents d USING (origin)
-            {where_clause}
-            ORDER BY rank DESC
-            LIMIT %s
-        """
-        with self.con.cursor() as cur:
-            cur.execute(sql, [text, text, top_k])
-            rows = cur.fetchall()
-
-        chunks: list[RetrievedChunk] = []
-        for row in rows:
-            (
-                origin,
-                start_index,
-                end_index,
-                char_count,
-                context,
-                chunk_id,
-                chunk_text,
-                rank,
-            ) = row
-            chunks.append(
-                RetrievedChunk(
-                    text=chunk_text,
-                    start_index=start_index,
-                    end_index=end_index,
-                    char_count=char_count,
-                    context=context,
-                    origin=origin,
-                    metrics=[Metric(name="ts_rank", value=float(rank))],
-                    chunk_ids=[chunk_id],
-                )
-            )
-
-        return chunks
+        return self._search(top_k, attributes_filter, text=text)
 
     def retrieve_vss(
         self,
@@ -810,72 +753,106 @@ class PostgreSQLStore(BaseStore):
         else:
             method = VSSMethod(method)
 
-        embed = self._metadata.get("embed")
         if isinstance(query, str):
+            embed: EmbeddingProvider | None = self._metadata.get("embed")
             if embed is None:
                 raise ValueError("No embedding function available in the store")
-            query = embed.embed([query], EmbedInputType.QUERY)[0]
+            vector = embed.embed([query], EmbedInputType.QUERY)[0]
+        else:
+            vector = query
 
-        operator = method.pg_operator
-        metric_name = method.metric_name
+        return self._search(top_k, attributes_filter, vector=vector, method=method)
 
-        query_literal = "[" + ",".join(str(x) for x in query) + "]"
-
+    def _search(
+        self,
+        limit: int,
+        attributes_filter: AttributeFilter | None,
+        *,
+        text: str | None = None,
+        vector: Sequence[float] | None = None,
+        method: VSSMethod = VSSMethod.COSINE_DISTANCE,
+    ) -> list[RetrievedChunk]:
+        # Use one statement so both rankings see the same snapshot, even
+        # when a writer replaces a document on a different connection.
         compiled_filter = compile_filter_to_sql(
             attributes_filter,
             allowed_columns=self._filterable_columns(),
             column_expr=pg_column_expression,
         )
-        where_clause = ""
-        if compiled_filter:
-            where_clause = f"WHERE {compiled_filter}"
+        columns = "origin, start_index, end_index, char_count, context, chunk_id"
+        searches = []
+        params: list[Any] = []
+        if text is not None:
+            where = "fts_search_vector @@ plainto_tsquery('simple', %s)"
+            if compiled_filter:
+                where += f" AND ({compiled_filter})"
+            searches.append(f"""
+                (SELECT {columns},
+                        ts_rank(fts_search_vector, plainto_tsquery('simple', %s)) AS rank,
+                        NULL AS distance
+                 FROM {self._schema}.embeddings
+                 WHERE {where}
+                 ORDER BY rank DESC LIMIT %s)
+            """)
+            params.extend([text, text, limit])
+
+        if vector is not None:
+            where = f"WHERE {compiled_filter}" if compiled_filter else ""
+            searches.append(f"""
+                (SELECT {columns}, NULL AS rank,
+                        embedding {method.pg_operator} %s::vector AS distance
+                 FROM {self._schema}.embeddings
+                 {where}
+                 ORDER BY distance ASC LIMIT %s)
+            """)
+            params.extend(["[" + ",".join(str(x) for x in vector) + "]", limit])
 
         sql = f"""
-            SELECT
-                d.origin,
-                e.start_index,
-                e.end_index,
-                e.char_count,
-                e.context,
-                e.chunk_id,
-                SUBSTRING(d.text FROM e.start_index + 1 FOR e.end_index - e.start_index) AS chunk_text,
-                (e.embedding {operator} %s::vector) AS distance
-            FROM {self._schema}.embeddings e
+            WITH candidates AS ({" UNION ALL ".join(searches)})
+            SELECT {columns},
+                   SUBSTRING(d.text FROM start_index + 1 FOR end_index - start_index),
+                   rank, distance
+            FROM candidates
             JOIN {self._schema}.documents d USING (origin)
-            {where_clause}
-            ORDER BY distance ASC
-            LIMIT %s
+            ORDER BY rank DESC NULLS LAST, distance ASC
         """
         with self.con.cursor() as cur:
-            cur.execute(sql, [query_literal, top_k])
+            cur.execute(sql, params)
             rows = cur.fetchall()
 
-        chunks: list[RetrievedChunk] = []
-        for row in rows:
-            (
-                origin,
-                start_index,
-                end_index,
-                char_count,
-                context,
-                chunk_id,
-                chunk_text,
-                distance,
-            ) = row
-            chunks.append(
+        keywords: list[RetrievedChunk] = []
+        vectors: list[RetrievedChunk] = []
+        for (
+            origin,
+            start,
+            end,
+            count,
+            context,
+            chunk_id,
+            content,
+            rank,
+            distance,
+        ) in rows:
+            if rank is not None:
+                hits, metric = keywords, Metric("ts_rank", float(rank))
+            else:
+                hits, metric = vectors, Metric(method.metric_name, float(distance))
+            hits.append(
                 RetrievedChunk(
-                    text=chunk_text,
-                    start_index=start_index,
-                    end_index=end_index,
-                    char_count=char_count,
+                    text=content,
+                    start_index=start,
+                    end_index=end,
+                    char_count=count,
                     context=context,
                     origin=origin,
-                    metrics=[Metric(name=metric_name, value=float(distance))],
+                    metrics=[metric],
                     chunk_ids=[chunk_id],
                 )
             )
 
-        return chunks
+        if text is not None and vector is not None:
+            return fuse(keywords, vectors)
+        return keywords if text is not None else vectors
 
     def build_index(self, method: str) -> None:
         """Build an HNSW index on the embedding column for the given distance method.
