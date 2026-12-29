@@ -407,6 +407,15 @@ def test_retrieve_combines_vss_and_fts(pg_con):
     metric_names = {m.name for r in results for m in r.metrics}
     assert "cosine_distance" in metric_names
     assert "ts_rank" in metric_names
+    assert "rrf" in metric_names
+
+    store.upsert(_make_chunked_doc(origin="other", content="Python tutorial"))
+    ranked = store.retrieve(
+        "Python",
+        top_k=1,
+        reranker=lambda q, texts: [float("tutorial" in t) for t in texts],
+    )
+    assert [c.origin for c in ranked] == ["other"]
 
 
 def test_retrieve_with_attributes_filter(pg_con):

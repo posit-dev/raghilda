@@ -27,7 +27,6 @@ from ._attributes import (
     merge_attribute_values,
     normalize_attributes_spec,
 )
-from ._deoverlap import deoverlap_chunks
 from ._embedding import (
     EmbeddingCohere,
     EmbeddingOpenAI,
@@ -35,10 +34,12 @@ from ._embedding import (
     EmbedInputType,
     embedding_from_config,
 )
+from ._ranking import candidate_count, select_chunks
 from ._store import BaseStore, WriteResult
 from ._store_metadata import AttributesStoreMetadata, attributes_schema_from_spec
 from .chunk import Chunk, MarkdownChunk, Metric, RetrievedChunk
 from .document import ChunkedMarkdownDocument, Document
+from .reranker import Reranker
 
 if TYPE_CHECKING:
     import chromadb.api.types  # pyright: ignore[reportMissingImports]
@@ -721,6 +722,7 @@ class ChromaDBStore(BaseStore):
         *,
         deoverlap: bool = True,
         attributes_filter: AttributeFilter | None = None,
+        reranker: Reranker | None = None,
         **kwargs,
     ) -> Sequence[RetrievedChromaDBMarkdownChunk]:
         """Retrieve the most similar chunks to the given text.
@@ -747,6 +749,9 @@ class ChromaDBStore(BaseStore):
             Supports declared attributes plus built-in columns:
             `chunk_id`, `start_index`, `end_index`, `char_count`,
             `context`, and `origin`.
+        reranker
+            Optional callable that takes the query and a list of passage texts.
+            Return one score per passage in the same order. Higher scores rank first.
         **kwargs
             Additional arguments passed to ChromaDB's `query()` method.
 
@@ -766,7 +771,7 @@ class ChromaDBStore(BaseStore):
         with self._collection_lock:
             results = self.collection.query(
                 query_texts=[text],
-                n_results=top_k,
+                n_results=candidate_count(top_k, reranker),
                 include=["documents", "metadatas", "distances"],
                 **kwargs,
             )
@@ -811,10 +816,9 @@ class ChromaDBStore(BaseStore):
             )
             output.append(chunk)
 
-        if deoverlap:
-            output = deoverlap_chunks(output, key=lambda c: c.origin)
-
-        return output
+        return select_chunks(
+            text, output, top_k, reranker=reranker, deoverlap=deoverlap
+        )
 
     def _get_all_metadatas(self) -> list[dict[str, Any]]:
         all_metadatas: list[dict[str, Any]] = []

@@ -1,0 +1,93 @@
+---
+title: Ranking and reranking
+guide-section: Using Your Store
+---
+
+A buyer needs to know how many latches a supplier has reserved. Both a quote
+and an order confirmation mention the part. Only the confirmation says how
+many units the supplier has set aside.
+
+```{python}
+#| warning: false
+from raghilda.chunker import MarkdownChunker
+from raghilda.document import MarkdownDocument
+from raghilda.store import DuckDBStore
+
+store = DuckDBStore.create(":memory:", embed=None)
+chunker = MarkdownChunker()
+for source, text in [
+    ("quote.md", "Quote for 40 latches."),
+    ("confirmation.md", "We have set aside 28 latches for your order."),
+]:
+    doc = MarkdownDocument(origin=source, content=text)
+    store.upsert(chunker.chunk(doc))
+store.build_index("bm25")
+
+question = "How many latches has the supplier reserved for us?"
+for hit in store.retrieve(question, top_k=2):
+    print(hit.origin, hit.text)
+```
+
+## Rerank with a local model
+
+Keyword search puts the short quote first. A cross-encoder reads the question
+and each candidate passage together. It can pick up on the connection
+between “reserved” and “set aside.” Install the
+`sentence-transformers` extra to try it.
+
+```bash
+pip install "raghilda[sentence-transformers]"
+```
+
+```{python}
+#| eval: false
+from raghilda.reranker import RerankerSentenceTransformers
+
+reranker = RerankerSentenceTransformers()
+hits = store.retrieve(question, top_k=1, reranker=reranker)
+print(hits[0].origin, hits[0].text)
+```
+
+Here the default model puts the confirmation first, so the buyer sees the
+28 reserved latches. The first run downloads the model. You can also pass a
+model name or local directory to `RerankerSentenceTransformers(model=...)`.
+Create the reranker
+once and reuse it. You can try different models on the same index, including
+after reopening a store. Compare the results and response times on questions
+your users ask before choosing a model.
+
+To use another scoring service or model, pass a function. It receives the
+question and a list of candidate texts. Return one finite score per text in
+the same order. Higher scores rank first. A tie preserves the previous order.
+
+```{python}
+def prefer_phrase(query: str, texts: list[str]) -> list[float]:
+    return [float(query.casefold() in text.casefold()) for text in texts]
+
+hits = store.retrieve("latches for your order", top_k=1, reranker=prefer_phrase)
+print(hits[0].text)
+```
+
+## How passages are selected
+
+1. The store applies any [attribute filter](attribute-filters.qmd) before
+   ranking. Each search considers up to `max(20, top_k)` chunks when combining
+   searches or reranking. A reranker can only reorder those candidates.
+2. DuckDB and PostgreSQL use keyword search alone when `embed=None`. With an
+   embedding provider, they combine vector and keyword ranks. A chunk found
+   by both methods appears once and keeps both scores. ChromaDB and OpenAI
+   start with their own rankings.
+3. If you supply a reranker, it scores the candidates. The store then selects
+   up to `top_k` chunks in total.
+4. DuckDB, PostgreSQL and ChromaDB merge overlapping selections from the same
+   document by default. A merged passage takes its best chunk's rank. It
+   keeps the first heading in document order and combines the source spans,
+   metrics, chunk IDs and attribute values. Use `deoverlap=False` for individual
+   chunks. OpenAI manages its own chunks.
+
+Each hit's `metrics` records the scores that led to its selection. For hybrid
+search, the `rrf` score adds `2 / (1 + vector_rank)` and
+`1 / (1 + keyword_rank)`, starting at rank 1. A missing match contributes
+zero. Keyword rank breaks ties. This lets the store use both rankings even
+though the two methods measure relevance on different scales. An optional
+reranker adds a separate `rerank` score.

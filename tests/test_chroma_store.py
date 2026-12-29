@@ -194,6 +194,12 @@ def test_insert_and_retrieve():
         assert isinstance(chunk, RetrievedChunk)
         assert chunk.text is not None
 
+    ranked = store.retrieve(
+        "test", top_k=2, reranker=lambda query, texts: [len(t) for t in texts]
+    )
+    assert ranked[0].text == "document"
+    assert len(ranked) == 2
+
 
 def test_insert_same_content_but_different_chunking_updates():
     store = ChromaDBStore.create(

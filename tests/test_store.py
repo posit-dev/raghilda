@@ -662,14 +662,85 @@ class TestDuckDBStore:
         assert second_chunk is not None
         assert second_chunk.text == "beta"
 
-    @pytest.mark.parametrize("embed", ["openai"], indirect=True)
-    def test_retrieve(self, store_with_docs):
-        store_with_docs.build_index()
-        results = store_with_docs.retrieve("document", top_k=3, deoverlap=False)
-        assert len(results) > 3
-        for chunk in results:
-            assert isinstance(chunk, RetrievedDuckDBMarkdownChunk)
-            assert chunk.text is not None
+    def test_retrieve_ranks_both_methods_before_applying_top_k(self):
+        class Embedding(CountingEmbedding):
+            def embed(self, x, input_type=EmbedInputType.DOCUMENT):
+                return [[1.0, float(text == "latch quote")] for text in x]
+
+        store = DuckDBStore.create(":memory:", embed=Embedding())
+        for text in ("fastener", "latch quote"):
+            doc = MarkdownDocument(origin=text, content=text)
+            store.upsert(doc.to_chunked([_get_markdown_chunk(doc, 0, len(text))]))
+        store.build_index("bm25")
+
+        # "fastener" wins vector search, but the other hit also matches by keyword.
+        results = store.retrieve("latch", top_k=1, deoverlap=False)
+        assert [chunk.text for chunk in results] == ["latch quote"]
+        assert isinstance(results[0], RetrievedDuckDBMarkdownChunk)
+        assert [metric.name for metric in results[0].metrics] == [
+            "cosine_distance",
+            "bm25",
+            "rrf",
+        ]
+
+    def test_retrieve_reranks_unique_filtered_candidates(self):
+        store = DuckDBStore.create(":memory:", embed=CountingEmbedding())
+        for text in ("latch quote", "approval", "private"):
+            doc = MarkdownDocument(origin=text, content=text)
+            store.upsert(doc.to_chunked([_get_markdown_chunk(doc, 0, len(text))]))
+        store.build_index("bm25")
+
+        def score(query: str, texts: list[str]) -> list[float]:
+            assert query == "latch"
+            assert sorted(texts) == ["approval", "latch quote"]
+            return [1.0 if text == "approval" else 0.0 for text in texts]
+
+        results = store.retrieve(
+            "latch", 1, attributes_filter="origin != 'private'", reranker=score
+        )
+        assert [c.text for c in results] == ["approval"]
+        assert {m.name: m.value for m in results[0].metrics}["rerank"] == 1.0
+        assert "bm25" not in {m.name for m in results[0].metrics}
+
+    def test_retrieve_skips_unmatched_keywords(self, store_with_docs):
+        store_with_docs.build_index("bm25")
+        assert (
+            store_with_docs.retrieve("nonexistent", reranker=lambda *_: pytest.fail())
+            == []
+        )
+        assert [c.text for c in store_with_docs.retrieve("document")] == ["document"]
+
+    def test_retrieve_merges_only_selected_hits_in_relevance_order(self, store):
+        doc = MarkdownDocument(
+            origin="buyer", content="latch one. latch two latch three"
+        )
+        store.upsert(
+            doc.to_chunked(
+                [
+                    _get_markdown_chunk(doc, 0, 9),
+                    _get_markdown_chunk(doc, 11, 26),
+                    _get_markdown_chunk(doc, 21, 32),
+                ]
+            )
+        )
+        store.build_index("bm25")
+        scores = {"latch one": 2.0, "latch two latch": 1.0, "latch three": 3.0}
+
+        def score(query: str, texts: list[str]) -> list[float]:
+            return [scores[t] for t in texts]
+
+        selected = store.retrieve("latch", 2, reranker=score)
+        assert [c.text for c in selected] == ["latch three", "latch one"]
+        merged = store.retrieve("latch", 3, reranker=score)
+        assert [c.text for c in merged] == ["latch two latch three", "latch one"]
+        assert len(merged[0].chunk_ids) == 2
+        assert (merged[0].start_index, merged[0].end_index) == (11, 32)
+
+    @pytest.mark.parametrize("scores", [[], [float("nan")]])
+    def test_retrieve_rejects_invalid_scores(self, store_with_docs, scores):
+        store_with_docs.build_index("bm25")
+        with pytest.raises(ValueError, match="score"):
+            store_with_docs.retrieve("document", reranker=lambda q, texts: scores)
 
     def test_retrieve_requires_build_index(self, store_with_docs):
         with pytest.raises(RuntimeError, match="build_index"):
@@ -899,7 +970,7 @@ class TestDuckDBStore:
         store.build_index("bm25")
 
         results = store.retrieve(
-            "hello",
+            "vector",
             top_k=1,
             deoverlap=False,
         )
@@ -1736,6 +1807,33 @@ class TestOpenAIStore:
             TypeError, match="OpenAIStore does not support chunked documents"
         ):
             store_with_attributes.upsert(doc)
+
+
+def test_openai_store_reranks_native_results_without_merging():
+    def search(*, vector_store_id, query, max_num_results, rewrite_query):
+        assert (vector_store_id, query, rewrite_query) == ("vs", "parts", True)
+        return _SinglePage(
+            [
+                SimpleNamespace(
+                    content=[SimpleNamespace(text=text)], score=score, attributes={}
+                )
+                for text, score in [("latch", 0.9), ("hinge", 0.6), ("spring", 0.1)][
+                    :max_num_results
+                ]
+            ]
+        )
+
+    store = OpenAIStore(
+        SimpleNamespace(vector_stores=SimpleNamespace(search=search)), "vs"
+    )
+    results = store.retrieve(
+        "parts", 2, rewrite_query=True, reranker=lambda q, texts: [0.0, 0.5, 1.0]
+    )
+    assert [c.text for c in results] == ["spring", "hinge"]
+    assert {m.name: m.value for m in results[0].metrics} == {
+        "similarity": 0.1,
+        "rerank": 1.0,
+    }
 
 
 def test_openai_store_create_rejects_vector_attributes_schema():
@@ -3048,7 +3146,7 @@ def test_connect_migrates_legacy_bm25_index_as_current(tmp_path):
         name="connect_bm25_legacy_test",
         title="Connect BM25 Legacy Test Store",
     )
-    doc = MarkdownDocument(origin="test", content="hello world")
+    doc = MarkdownDocument(origin="test", content="latch quote")
     doc = doc.to_chunked([_get_markdown_chunk(doc, start=0, end=5)])
     store.upsert(doc)
     store.build_index("bm25")
@@ -3057,13 +3155,13 @@ def test_connect_migrates_legacy_bm25_index_as_current(tmp_path):
 
     reconnected = DuckDBStore.connect(str(db_path))
 
-    results = reconnected.retrieve_bm25("hello", top_k=1)
+    results = reconnected.retrieve_bm25("latch", top_k=1)
     assert len(results) == 1
-    assert results[0].text == "hello"
+    assert results[0].text == "latch"
 
-    combined = reconnected.retrieve("hello", top_k=1)
+    combined = reconnected.retrieve("latch", top_k=1)
     assert len(combined) == 1
-    assert combined[0].text == "hello"
+    assert combined[0].text == "latch"
 
 
 def test_connect_read_only_detects_legacy_bm25_index(tmp_path):
@@ -3075,7 +3173,7 @@ def test_connect_read_only_detects_legacy_bm25_index(tmp_path):
         name="connect_bm25_legacy_read_only_test",
         title="Connect BM25 Legacy Read Only Test Store",
     )
-    doc = MarkdownDocument(origin="test", content="hello world")
+    doc = MarkdownDocument(origin="test", content="latch quote")
     doc = doc.to_chunked([_get_markdown_chunk(doc, start=0, end=5)])
     store.upsert(doc)
     store.build_index("bm25")
@@ -3084,13 +3182,13 @@ def test_connect_read_only_detects_legacy_bm25_index(tmp_path):
 
     reconnected = DuckDBStore.connect(str(db_path), read_only=True)
 
-    results = reconnected.retrieve_bm25("hello", top_k=1)
+    results = reconnected.retrieve_bm25("latch", top_k=1)
     assert len(results) == 1
-    assert results[0].text == "hello"
+    assert results[0].text == "latch"
 
-    combined = reconnected.retrieve("hello", top_k=1)
+    combined = reconnected.retrieve("latch", top_k=1)
     assert len(combined) == 1
-    assert combined[0].text == "hello"
+    assert combined[0].text == "latch"
 
 
 def test_upsert_on_legacy_store_starts_tracking_bm25_freshness(tmp_path):
@@ -3164,7 +3262,7 @@ def test_retrieve_waits_for_in_progress_bm25_build(monkeypatch):
         overwrite=True,
         name="retrieve_waits_for_bm25_build_test",
     )
-    doc = MarkdownDocument(origin="test", content="hello world")
+    doc = MarkdownDocument(origin="test", content="latch quote")
     doc = doc.to_chunked([_get_markdown_chunk(doc, start=0, end=5)])
     store.upsert(doc)
 
@@ -3200,7 +3298,7 @@ def test_retrieve_waits_for_in_progress_bm25_build(monkeypatch):
     def retrieve():
         retrieve_started.set()
         try:
-            results = store.retrieve("hello", top_k=1)
+            results = store.retrieve("latch", top_k=1)
             retrieved_results.extend(results)
         except Exception as exc:  # noqa: BLE001
             retrieve_error.append(exc)
@@ -3221,7 +3319,7 @@ def test_retrieve_waits_for_in_progress_bm25_build(monkeypatch):
     assert retrieve_error == []
     assert retrieve_finished.is_set()
     assert len(retrieved_results) == 1
-    assert retrieved_results[0].text == "hello"
+    assert retrieved_results[0].text == "latch"
 
 
 def test_upsert_after_hnsw_index_on_reconnect(tmp_path):

@@ -20,11 +20,12 @@ from ._attributes import (
     merge_attribute_values,
     normalize_attributes_spec,
 )
-from ._deoverlap import deoverlap_chunks
+from ._ranking import candidate_count, fuse, select_chunks
 from ._store import BaseStore, WriteResult
 from .chunk import Chunk, MarkdownChunk, Metric, RetrievedChunk
 from .document import ChunkedMarkdownDocument, Document
 from .embedding import EmbeddingProvider, EmbedInputType, embedding_from_config
+from .reranker import Reranker
 
 logger = logging.getLogger(__name__)
 
@@ -627,22 +628,21 @@ class PostgreSQLStore(BaseStore):
         *,
         deoverlap: bool = True,
         attributes_filter: AttributeFilter | None = None,
+        reranker: Reranker | None = None,
     ) -> list[RetrievedChunk]:
         """Retrieve the most similar chunks to the given text.
 
-        Combines results from vector similarity search (if embeddings are
-        available) and full-text search, then deduplicates by chunk id,
-        merging metrics from both methods.
+        When embeddings are available, combine vector and full-text results
+        using weighted reciprocal rank fusion. Each search considers up to
+        `max(20, top_k)` candidates for fusion or reranking. Filters apply first.
 
         Parameters
         ----------
         text
             The query text to search for.
         top_k
-            The maximum number of chunks to return from each retrieval
-            method (VSS and FTS). Because results from both methods are
-            combined before deoverlapping, the final count may differ
-            from ``top_k``.
+            Maximum number of ranked chunks to select across both searches.
+            Merging overlapping chunks can reduce the final count.
         deoverlap
             If True (default), merge overlapping chunks from the same
             document. Overlapping chunks are identified by their
@@ -651,38 +651,27 @@ class PostgreSQLStore(BaseStore):
             Optional filter to scope retrieval using attribute columns.
             Can be a SQL-like string or a dict AST.
             Example string: ``"tenant = 'docs' AND priority >= 2"``.
+        reranker
+            Optional callable that takes the query and a list of passage texts.
+            Return one score per passage in the same order. Higher scores rank first.
 
         Returns
         -------
         list[RetrievedChunk]
             The retrieved chunks with their relevance metrics.
         """
-        retrieved_chunks: list[RetrievedChunk] = []
-        if self._metadata.get("embed") is not None:
-            retrieved_chunks = self.retrieve_vss(
-                text, top_k, attributes_filter=attributes_filter
+        hybrid = self._metadata.get("embed") is not None
+        limit = candidate_count(top_k, reranker, hybrid=hybrid)
+        chunks = self.retrieve_fts(text, limit, attributes_filter=attributes_filter)
+        if hybrid:
+            vectors = self.retrieve_vss(
+                text, limit, attributes_filter=attributes_filter
             )
+            chunks = fuse(chunks, vectors)
 
-        retrieved_chunks.extend(
-            self.retrieve_fts(text, top_k, attributes_filter=attributes_filter)
+        return select_chunks(
+            text, chunks, top_k, reranker=reranker, deoverlap=deoverlap
         )
-
-        # Deduplicate by (origin, chunk_id), merging metrics
-        combined: dict[tuple[str | None, int | None], RetrievedChunk] = {}
-        for chunk in retrieved_chunks:
-            first_chunk_id = chunk.chunk_ids[0] if chunk.chunk_ids else None
-            key = (chunk.origin, first_chunk_id)
-            if key not in combined:
-                combined[key] = chunk
-            else:
-                combined[key].metrics.extend(chunk.metrics or [])
-
-        chunks = list(combined.values())
-
-        if deoverlap:
-            chunks = deoverlap_chunks(chunks, key=lambda c: c.origin)
-
-        return chunks
 
     def retrieve_fts(
         self,
