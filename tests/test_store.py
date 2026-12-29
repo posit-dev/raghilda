@@ -718,6 +718,25 @@ class TestDuckDBStore:
         replace("latch quote is outdated")
         assert [hit.text for hit in store.retrieve("latch")] == ["order placed"]
 
+    def test_retrieve_breaks_equal_fusion_scores_by_keyword_rank(self):
+        # BM25 prefers shorter documents here. Move the longest one to
+        # the front of the vector ranking and keep the others in order.
+        texts = ["latch" + " part" * i for i in range(1, 6)]
+        positions = {text: i for i, text in enumerate([texts[-1], *texts[:-1]])}
+
+        class Embedding(CountingEmbedding):
+            def embed(self, x, input_type=EmbedInputType.DOCUMENT):
+                return [[1.0, float(positions.get(text, 0))] for text in x]
+
+        store = DuckDBStore.create(":memory:", embed=Embedding())
+        for text in texts:
+            doc = MarkdownDocument(origin=text, content=text)
+            store.upsert(doc.to_chunked([_get_markdown_chunk(doc, 0, len(text))]))
+        store.build_index("bm25")
+
+        # Keyword/vector ranks (1, 2) and (5, 1) both score 7/6.
+        assert store.retrieve("latch", top_k=1)[0].text == texts[0]
+
     def test_retrieve_skips_unmatched_keywords(self, store_with_docs):
         store_with_docs.build_index("bm25")
         assert (
