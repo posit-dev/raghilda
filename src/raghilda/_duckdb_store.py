@@ -25,7 +25,7 @@ from ._attributes import (
     merge_attribute_values,
     normalize_attributes_spec,
 )
-from ._deoverlap import deoverlap_chunks
+from ._ranking import candidate_count, fuse, select_chunks
 from ._store import BaseStore, WriteResult
 from ._store_metadata import (
     EmbeddedAttributesStoreMetadata,
@@ -34,6 +34,7 @@ from ._store_metadata import (
 from .chunk import Chunk, MarkdownChunk, Metric, RetrievedChunk
 from .document import ChunkedMarkdownDocument, Document
 from .embedding import EmbeddingProvider, EmbedInputType, embedding_from_config
+from .reranker import Reranker
 
 logger = logging.getLogger(__name__)
 
@@ -759,21 +760,29 @@ class DuckDBStore(BaseStore):
         *,
         deoverlap: bool = True,
         attributes_filter: AttributeFilter | None = None,
+        reranker: Reranker | None = None,
     ) -> Sequence[RetrievedDuckDBMarkdownChunk]:
         """Retrieve the most similar chunks to the given text.
 
-        Combines results from vector similarity search (if embeddings are available)
-        and BM25 full-text search, then optionally merges overlapping chunks.
+        Without embeddings the store uses BM25 alone. With embeddings,
+        it combines vector and keyword rankings using weighted reciprocal
+        rank fusion. A chunk found by both searches appears once and gets
+        credit for both matches. Vector rank gets twice the weight of keyword
+        rank. See [Ranking and reranking](../user-guide/ranking-and-reranking.qmd)
+        for a worked example.
+
+        Filters apply first. When combining searches or reranking, each search
+        supplies up to `max(20, top_k)` candidates. By default (`reranker=None`),
+        the store selects up to `top_k` chunks in rank order. If you supply a
+        reranker, its scores determine the order before the limit is applied.
 
         Parameters
         ----------
         text
             The query text to search for.
         top_k
-            The maximum number of chunks to return from each retrieval
-            method (VSS and BM25). Because results from both methods are
-            combined before deoverlapping, the final count may differ
-            from `top_k`.
+            Maximum number of ranked chunks to select across both searches.
+            Merging overlapping chunks can reduce the final count.
         deoverlap
             If True (default), merge overlapping chunks from the same document.
             Overlapping chunks are identified by their `start_index` and `end_index`
@@ -788,46 +797,39 @@ class DuckDBStore(BaseStore):
             Supports declared attributes plus built-in columns:
             `chunk_id`, `origin`, `start_index`, `end_index`, `char_count`,
             and `context`.
+        reranker
+            Optional callable that takes the query and a list of passage texts.
+            Return one score per passage in the same order. Higher scores rank first.
 
         Returns
         -------
         Sequence[RetrievedDuckDBMarkdownChunk]
             The retrieved chunks with their relevance metrics.
         """
-        retrieved_chunks = []
-        if self.metadata.embed is not None:
-            retrieved_chunks = self.retrieve_vss(
-                text,
-                top_k,
-                attributes_filter=attributes_filter,
-            )
-
-        retrieved_chunks.extend(
-            self.retrieve_bm25(
-                text,
-                top_k,
-                attributes_filter=attributes_filter,
-            )
+        embed = self.metadata.embed
+        limit = candidate_count(top_k, reranker, hybrid=embed is not None)
+        # Embed outside the lock, then read both rankings together so an
+        # upsert cannot mix chunks from two versions of the same document.
+        vector = (
+            embed.embed([text], EmbedInputType.QUERY)[0] if embed is not None else None
         )
+        with self._db_lock:
+            chunks = self.retrieve_bm25(
+                text, limit, attributes_filter=attributes_filter
+            )
+            vectors = (
+                self.retrieve_vss(vector, limit, attributes_filter=attributes_filter)
+                if vector is not None
+                else None
+            )
+        # Unfiltered DuckDB BM25 results can include rows with no keyword match.
+        chunks = [chunk for chunk in chunks if chunk.metrics[0].value is not None]
+        if vectors is not None:
+            chunks = fuse(chunks, vectors)
 
-        # combine chunks by origin and backend chunk id, then merge metrics
-        combined_chunks: dict[
-            tuple[str | None, int | None], RetrievedDuckDBMarkdownChunk
-        ] = {}
-        for chunk in retrieved_chunks:
-            first_chunk_id = chunk.chunk_ids[0] if chunk.chunk_ids else None
-            key = (chunk.origin, first_chunk_id)
-            if key not in combined_chunks:
-                combined_chunks[key] = chunk
-            else:
-                combined_chunks[key].metrics.extend(chunk.metrics or [])
-
-        chunks = list(combined_chunks.values())
-
-        if deoverlap:
-            chunks = deoverlap_chunks(chunks, key=lambda c: c.origin)
-
-        return chunks
+        return select_chunks(
+            text, chunks, top_k, reranker=reranker, deoverlap=deoverlap
+        )
 
     def retrieve_vss(
         self,
@@ -881,19 +883,22 @@ class DuckDBStore(BaseStore):
             attributes_filter,
             allowed_columns=allowed_filter_columns,
         )
-        where_clause = f"WHERE {compiled_filter}" if compiled_filter else ""
         attribute_select = _attributes_select_clause(
             alias="e", attributes_schema=self.metadata.attributes_schema
         )
         query_vector = f"[{','.join(str(x) for x in query)}]::FLOAT[{len(query)}]"
 
+        # Documents written while the provider was unavailable can still
+        # match by keyword, but have no vector to compare.
         if compiled_filter is None:
+            where_clause = ""
             source_sql = f"""
             (
                 SELECT
                     *,
                     {func}(embedding, {query_vector}) AS metric_value
                 FROM embeddings
+                WHERE embedding IS NOT NULL
                 ORDER BY metric_value {order}
                 LIMIT {top_k}
             ) AS e
@@ -901,6 +906,7 @@ class DuckDBStore(BaseStore):
             metric_value_sql = "e.metric_value"
         else:
             source_sql = "embeddings e"
+            where_clause = f"WHERE e.embedding IS NOT NULL AND ({compiled_filter})"
             metric_value_sql = f"{func}(e.embedding, {query_vector})"
 
         sql = f"""

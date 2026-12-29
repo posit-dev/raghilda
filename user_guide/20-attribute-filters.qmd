@@ -15,11 +15,11 @@ documents in the store can include catalog text, conservation notes, internal
 research, and gallery-label content. In that setting, retrieval should usually
 be scoped to the artifact being discussed.
 
-Raghilda defaults to hybrid retrieval (semantic + lexical) because each mode
-has blind spots:
+With an embedding provider, DuckDB and PostgreSQL combine semantic and
+keyword search. Each method has blind spots.
 
-- lexical search can miss paraphrased or semantically related wording,
-- vector search can retrieve plausible text from the wrong artifact.
+- Keyword search can miss paraphrases.
+- Vector search can retrieve plausible text from the wrong artifact.
 
 Attributes are designed to solve this scope problem.
 You define a schema for chunk attributes (for example `artifact_id`, `note_type`,
@@ -53,6 +53,7 @@ Start with the minimum setup: attach `artifact_id` and `note_type` to each chunk
 then retrieve with and without an artifact-level filter.
 
 ```{python}
+#| warning: false
 from raghilda.store import DuckDBStore
 from raghilda.document import MarkdownDocument
 from raghilda.chunker import MarkdownChunker
@@ -84,7 +85,7 @@ for doc in [
     ),
     MarkdownDocument(
         origin="artifact_a2042_restoration.md",
-        content="Restoration note: ceramic bowl rim repaired with reversible adhesive.",
+        content="Restoration note: a bronze clip holds the ceramic bowl's rim together.",
         attributes={"artifact_id": "A2042", "note_type": "restoration"},
     ),
     MarkdownDocument(
@@ -111,6 +112,9 @@ show_results(
     ),
 )
 ```
+
+All three notes mention bronze. The filter keeps the two records for the
+owl (`A1001`) and excludes the restoration note for the bowl (`A2042`).
 
 ## 2) Slightly more complex: defaults and multi-condition filtering
 

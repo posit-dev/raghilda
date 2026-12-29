@@ -2,13 +2,33 @@
 
 ## Unreleased
 
+### Breaking changes
+
+- `DuckDBStore.retrieve()` and `PostgreSQLStore.retrieve()` now select at most
+  `top_k` chunks across vector and keyword search combined. Previously each
+  search could contribute `top_k` chunks. Increase `top_k` for a larger result
+  set, or call `retrieve_vss()` and `retrieve_bm25()` (DuckDB) or `retrieve_fts()`
+  (PostgreSQL) separately for independent limits. Existing stores need no
+  migration or reindexing.
+- DuckDB `retrieve()` now omits keyword results with no BM25 score. A keyword-only
+  query with no matches returns an empty list.
+
 ### Added
 
+- All stores accept a query-time `reranker=` callable in `retrieve()`.
+  `RerankerSentenceTransformers` runs a cross-encoder locally using the existing
+  `sentence-transformers` extra.
 - Added `EmbeddingOllama` for embeddings from a local Ollama server. Stores
   created with it can be reconnected without an `OPENAI_API_KEY` in the
   environment.
 - Added user guide pages for the Cohere, NVIDIA NIM, SentenceTransformers, and
   Ollama embedding providers.
+
+### Changed
+
+- DuckDB and PostgreSQL combine vector and keyword results using weighted
+  reciprocal rank fusion. DuckDB, PostgreSQL and ChromaDB merge overlaps
+  after selection and keep each passage at its best matching chunk's rank.
 
 ### Fixed
 

@@ -128,44 +128,28 @@ def deoverlap_chunks(
     Returns
     -------
     list[T]
-        List of chunks with overlaps merged. Chunks with different keys
-        are never merged together.
+        Chunks in relevance order. Each merged passage takes the rank of
+        its highest-ranked chunk.
     """
-    if not chunks:
-        return []
+    by_doc: dict[Any, list[tuple[int, T]]] = {}
+    for rank, chunk in enumerate(chunks):
+        by_doc.setdefault(key(chunk), []).append((rank, chunk))
 
-    # Group chunks by key (overlaps only occur within the same document)
-    by_doc: dict[Any, list[T]] = {}
-    for chunk in chunks:
-        k = key(chunk)
-        if k not in by_doc:
-            by_doc[k] = []
-        by_doc[k].append(chunk)
-
-    result: list[T] = []
-
+    # Merge in document order, retaining the best input rank of each span.
+    result: list[tuple[int, T]] = []
     for doc_chunks in by_doc.values():
-        # Sort by start_index for interval merging
-        doc_chunks.sort(key=lambda c: c.start_index)
-
-        merged: list[T] = []
-        for chunk in doc_chunks:
-            if not merged:
-                merged.append(chunk)
-                continue
-
-            last = merged[-1]
-            # Check if current chunk overlaps with the last merged chunk
-            # Chunks overlap if current.start_index < last.end_index
-            if chunk.start_index < last.end_index:
-                merge(last, chunk)
+        doc_chunks.sort(key=lambda item: item[1].start_index)
+        best_rank, current = doc_chunks[0]
+        for rank, chunk in doc_chunks[1:]:
+            if chunk.start_index < current.end_index:
+                merge(current, chunk)
+                best_rank = min(best_rank, rank)
             else:
-                # No overlap, add as a new chunk
-                merged.append(chunk)
+                result.append((best_rank, current))
+                best_rank, current = rank, chunk
+        result.append((best_rank, current))
 
-        result.extend(merged)
-
-    return result
+    return [chunk for _, chunk in sorted(result, key=lambda item: item[0])]
 
 
 # Tests for deoverlap_chunks
@@ -346,7 +330,7 @@ def test__deoverlap_chunks_chain():
 
 
 def test__deoverlap_chunks_reverse_order():
-    """Chunks should be sorted before processing."""
+    """Disjoint chunks keep their relevance order."""
     from ._duckdb_store import RetrievedDuckDBMarkdownChunk
     from .chunk import Metric
 
@@ -371,9 +355,8 @@ def test__deoverlap_chunks_reverse_order():
     result = deoverlap_chunks(chunks, key=lambda c: c.origin)
     # Adjacent chunks (end_index=6, start_index=6) should NOT be merged
     assert len(result) == 2
-    # First chunk should be "hello " (sorted by start_index)
-    assert result[0].text == "hello "
-    assert result[1].text == "world"
+    assert result[0].text == "world"
+    assert result[1].text == "hello "
 
 
 def test__deoverlap_chunks_fully_contained():

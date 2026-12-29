@@ -21,9 +21,11 @@ from ._attributes import (
     merge_attribute_values,
     normalize_attributes_spec,
 )
+from ._ranking import candidate_count, select_chunks
 from ._store import BaseStore, WriteResult
 from .chunk import MarkdownChunk, Metric, RetrievedChunk
 from .document import ChunkedDocument, Document, MarkdownDocument
+from .reranker import Reranker
 
 _ATTRIBUTES_SCHEMA_METADATA_KEY = "raghilda_attributes_schema_json"
 _INTERNAL_ORIGIN_ATTRIBUTE_KEY = "_raghilda_origin"
@@ -482,6 +484,7 @@ class OpenAIStore(BaseStore):
         top_k: int,
         *,
         attributes_filter: AttributeFilter | None = None,
+        reranker: Reranker | None = None,
         **kwargs,
     ) -> Sequence[RetrievedOpenAIMarkdownChunk]:
         """Retrieve the most similar chunks to the given text.
@@ -496,6 +499,9 @@ class OpenAIStore(BaseStore):
             Optional attribute filter as SQL-like string or dict AST.
             Supports declared attributes only. Built-in columns such as
             `origin` are not available in OpenAI filters.
+        reranker
+            Optional callable that takes the query and a list of passage texts.
+            Return one score per passage in the same order. Higher scores rank first.
         **kwargs
             Additional arguments passed to OpenAI's `vector_stores.search()`.
 
@@ -515,7 +521,7 @@ class OpenAIStore(BaseStore):
         results = self.client.vector_stores.search(
             vector_store_id=self.store_id,
             query=text,
-            max_num_results=top_k,
+            max_num_results=candidate_count(top_k, reranker),
             **kwargs,
         )
 
@@ -533,7 +539,7 @@ class OpenAIStore(BaseStore):
             )
             chunks.append(chunk)
 
-        return chunks
+        return select_chunks(text, chunks, top_k, reranker=reranker, deoverlap=False)
 
     def size(self):
         return self.client.vector_stores.retrieve(

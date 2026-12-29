@@ -23,15 +23,15 @@ Let's walk through building a RAG system using the [Quarto documentation](https:
 ::: {.callout-note}
 ## Before you start
 
-The examples on this page use OpenAI embeddings, which read your API key from the
-`OPENAI_API_KEY` environment variable:
+This example uses [SentenceTransformers](embedding-sentence-transformers.qmd)
+to embed the Quarto pages and your questions locally. The first run downloads
+the model.
 
 ```bash
-export OPENAI_API_KEY="sk-..."
+pip install "raghilda[sentence-transformers]"
 ```
 
-Want to try raghilda without an API key first? The [Quickstart](quickstart.qmd)
-builds a working store using keyword search and no external services.
+To try keyword search without downloading a model, see the [Quickstart](quickstart.qmd).
 :::
 
 ## Creating a Store
@@ -39,19 +39,23 @@ builds a working store using keyword search and no external services.
 First, create a store with an embedding provider. The store will hold your document chunks and their vector embeddings:
 
 ```{python}
+#| warning: false
 from raghilda.store import DuckDBStore
-from raghilda.embedding import EmbeddingOpenAI
+from raghilda.embedding import EmbeddingSentenceTransformers
 
 store = DuckDBStore.create(
     location="quarto_docs.db",
-    embed=EmbeddingOpenAI(),
+    embed=EmbeddingSentenceTransformers(),
     name="quarto",
     title="Quarto Documentation",
     overwrite=True,
 )
 ```
 
-raghilda supports multiple embedding providers (OpenAI, Cohere, NVIDIA NIM, SentenceTransformers, Ollama) and storage backends (DuckDB, ChromaDB, OpenAI Vector Stores, PostgreSQL). See the [API Reference](/reference/index.qmd) for all options.
+You can also use a hosted embedding provider. For example, import
+`EmbeddingOpenAI` from `raghilda.embedding`, set the `OPENAI_API_KEY`
+environment variable and pass `embed=EmbeddingOpenAI()` when creating the store.
+See the [API Reference](/reference/index.qmd) for all providers and stores.
 
 ## Finding Documents
 
@@ -64,6 +68,7 @@ links = find_links(
     "https://quarto.org/docs/guide/",
     depth=1,  # follow links 1 level deep from the starting page
     children_only=True,
+    progress=False,
 )
 print(f"Found {len(links)} pages")
 ```
@@ -176,14 +181,21 @@ Now you can search your knowledge base:
 chunks = store.retrieve("How do I create a Quarto presentation?", top_k=5)
 
 for chunk in chunks:
-    print(f"Score: {chunk.metrics[0].value:.4f}")
+    print(chunk.origin)
     print(chunk.text[:200])
     print("---")
 ```
 
-The `retrieve()` method combines vector similarity search (semantic matching) with BM25 (keyword matching) for hybrid retrieval. By default, overlapping chunks from the same document are merged (`deoverlap=True`) to provide more coherent results; metrics are concatenated and attribute values are aggregated in start-order lists on merged chunks. The merged chunk keeps `context` from the first overlapping chunk.
+Even without a reranker, DuckDB combines the vector and keyword rankings.
+It gives vector rank twice the weight of keyword rank. A chunk found by
+both searches gets credit for both matches.
 
-You can also use the individual search methods:
+Here `top_k=5` selects up to five chunks from the combined ranking.
+By default, `retrieve()` merges overlapping chunks from the same document,
+so you may get fewer than five passages. See [Ranking and reranking](ranking-and-reranking.qmd)
+for a worked example and how to use a local model to reorder the matches.
+
+To see the two rankings separately, call the individual search methods.
 
 ```{python}
 #| eval: false
@@ -243,13 +255,13 @@ Here's the full workflow in one script:
 ```{python}
 #| eval: false
 from raghilda.store import DuckDBStore
-from raghilda.embedding import EmbeddingOpenAI
+from raghilda.embedding import EmbeddingSentenceTransformers
 from raghilda.scrape import find_links
 
 # 1. Create store
 store = DuckDBStore.create(
     location="quarto_docs.db",
-    embed=EmbeddingOpenAI(),
+    embed=EmbeddingSentenceTransformers(),
     name="quarto",
     title="Quarto Documentation",
     overwrite=True,

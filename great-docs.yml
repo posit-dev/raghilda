@@ -89,6 +89,11 @@ reference:
       - embedding.EmbeddingOllama
       - embedding.EmbeddingSentenceTransformers
 
+  - title: Reranking
+    desc: Score candidate passages at query time
+    contents:
+      - reranker.RerankerSentenceTransformers
+
   - title: Chunker
     desc: Text chunking utilities for splitting documents
     contents:

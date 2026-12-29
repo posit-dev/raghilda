@@ -407,6 +407,42 @@ def test_retrieve_combines_vss_and_fts(pg_con):
     metric_names = {m.name for r in results for m in r.metrics}
     assert "cosine_distance" in metric_names
     assert "ts_rank" in metric_names
+    assert "rrf" in metric_names
+
+    store.upsert(_make_chunked_doc(origin="other", content="Python tutorial"))
+    ranked = store.retrieve(
+        "Python",
+        top_k=1,
+        reranker=lambda q, texts: [float("tutorial" in t) for t in texts],
+    )
+    assert [c.origin for c in ranked] == ["other"]
+
+
+def test_retrieve_uses_one_document_version_when_embedding_the_query(pg_con):
+    class Embedding(FakeEmbedding):
+        def embed(self, x, input_type=EmbedInputType.DOCUMENT):
+            if input_type == EmbedInputType.QUERY:
+                store.upsert(_make_chunked_doc(content="order placed"))
+            return super().embed(x, input_type)
+
+    store = PostgreSQLStore.create(con=pg_con, embed=Embedding())
+    store.upsert(_make_chunked_doc(content="latch quote is outdated"))
+    assert [hit.text for hit in store.retrieve("latch")] == ["order placed"]
+
+
+def test_missing_embedding_only_receives_keyword_credit(pg_con):
+    class Unregistered(FakeEmbedding):
+        def get_config(self):
+            return {"type": "Unregistered"}
+
+    store = PostgreSQLStore.create(con=pg_con, embed=Unregistered(), vss_index=None)
+    store.upsert(_make_chunked_doc(origin="vector", content="fastener"))
+    writer = PostgreSQLStore.connect(pg_con)
+    writer.upsert(_make_chunked_doc(origin="keyword", content="latch"))
+
+    hits = store.retrieve("latch", top_k=2)
+    assert [hit.origin for hit in hits] == ["vector", "keyword"]
+    assert [m.name for m in hits[1].metrics] == ["ts_rank", "rrf"]
 
 
 def test_retrieve_with_attributes_filter(pg_con):

@@ -7,8 +7,10 @@ from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecut
 from dataclasses import dataclass
 from typing import Any, Generic, Literal, TypeVar
 
+from ._attribute_schema import AttributeFilter
 from .chunk import RetrievedChunk
 from .document import Document
+from .reranker import Reranker
 
 TDocument_co = TypeVar("TDocument_co", bound=Document, covariant=True)
 _RECENT_INGEST_ORIGIN_WINDOW = 10_000
@@ -202,7 +204,12 @@ class BaseStore(ABC):
 
     @abstractmethod
     def retrieve(
-        self, text: str, top_k: int, *args, **kwargs
+        self,
+        text: str,
+        top_k: int,
+        *,
+        attributes_filter: AttributeFilter | None = None,
+        reranker: Reranker | None = None,
     ) -> Sequence[RetrievedChunk]:
         """Retrieve the most similar chunks to the given text.
 
@@ -211,7 +218,13 @@ class BaseStore(ABC):
         text
             The query text to search for.
         top_k
-            The maximum number of chunks to return.
+            Maximum number of ranked chunks to select. Merging overlapping
+            chunks can reduce the final count.
+        attributes_filter
+            Filter applied before selecting candidates for ranking.
+        reranker
+            Optional callable receiving the query and a list of passage texts.
+            Return one score per passage in the same order. Higher scores rank first.
 
         Returns
         -------

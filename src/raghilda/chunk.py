@@ -191,9 +191,9 @@ class RetrievedChunk(Chunk):
     Parameters
     ----------
     metrics
-        Retrieval scores for this chunk, as a list of `Metric` objects. With the
-        default hybrid retrieval a chunk may carry several (for example a vector
-        similarity score and a BM25 score); higher values indicate a better match.
+        Retrieval scores for this chunk, as a list of `Metric` objects. A chunk
+        can carry scores from several methods. Higher `bm25`, `rrf` (rank fusion)
+        and `rerank` scores indicate better matches. For distances, lower is better.
     chunk_ids
         Backend chunk identifiers represented by this retrieved chunk. A normal
         result contains a single id; a deoverlapped result that merged several

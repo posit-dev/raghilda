@@ -1,4 +1,15 @@
-from . import chunk, chunker, crawl, document, embedding, read, scrape, store, types
+from . import (
+    chunk,
+    chunker,
+    crawl,
+    document,
+    embedding,
+    read,
+    reranker,
+    scrape,
+    store,
+    types,
+)
 
 __all__ = [
     "chunk",
@@ -7,6 +18,7 @@ __all__ = [
     "document",
     "embedding",
     "read",
+    "reranker",
     "scrape",
     "store",
     "types",
