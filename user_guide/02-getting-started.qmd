@@ -186,11 +186,14 @@ for chunk in chunks:
     print("---")
 ```
 
-DuckDB combines vector and keyword matches into one ranking. Here `top_k=5`
-selects up to five chunks in total. By default, `retrieve()` merges overlapping
-chunks from the same document, so you may get fewer than five passages.
-You can also give `retrieve()` a local model to score the candidates. See
-[Ranking and reranking](ranking-and-reranking.qmd) for an example.
+Even without a reranker, DuckDB combines the vector and keyword rankings.
+It gives vector rank twice the weight of keyword rank. A chunk found by
+both searches gets credit for both matches.
+
+Here `top_k=5` selects up to five chunks from the combined ranking.
+By default, `retrieve()` merges overlapping chunks from the same document,
+so you may get fewer than five passages. See [Ranking and reranking](ranking-and-reranking.qmd)
+for a worked example and how to use a local model to reorder the matches.
 
 To see the two rankings separately, call the individual search methods.
 
