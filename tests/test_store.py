@@ -2003,6 +2003,7 @@ def test_openai_store_insert_updates_when_attributes_change_for_same_content():
                 [
                     SimpleNamespace(
                         id="file_old",
+                        status="completed",
                         created_at=1,
                         filename="doc.md",
                         attributes={
@@ -2023,7 +2024,7 @@ def test_openai_store_insert_updates_when_attributes_change_for_same_content():
 
         def upload_and_poll(self, **kwargs):
             self.upload_calls.append(kwargs)
-            return SimpleNamespace(id="file_new")
+            return SimpleNamespace(id="file_new", status="completed")
 
     class FakeFiles:
         def content(self, file_id):
@@ -2070,6 +2071,7 @@ def test_openai_store_insert_unchanged_returns_stable_snapshot_id():
                 [
                     SimpleNamespace(
                         id="file_old",
+                        status="completed",
                         created_at=1,
                         filename="doc.md",
                         attributes={
@@ -2090,7 +2092,7 @@ def test_openai_store_insert_unchanged_returns_stable_snapshot_id():
 
         def upload_and_poll(self, **kwargs):
             self.upload_calls.append(kwargs)
-            return SimpleNamespace(id="file_new")
+            return SimpleNamespace(id="file_new", status="completed")
 
     class FakeFiles:
         def content(self, file_id):
@@ -2143,6 +2145,7 @@ def test_openai_store_insert_skipped_fallback_preserves_existing_file_id():
                 [
                     SimpleNamespace(
                         id="file_old",
+                        status="completed",
                         created_at=1,
                         filename="doc.md",
                         attributes={
@@ -2163,7 +2166,7 @@ def test_openai_store_insert_skipped_fallback_preserves_existing_file_id():
 
         def upload_and_poll(self, **kwargs):
             self.upload_calls.append(kwargs)
-            return SimpleNamespace(id="file_new")
+            return SimpleNamespace(id="file_new", status="completed")
 
     class FakeFiles:
         def content(self, file_id):
@@ -2209,6 +2212,7 @@ def test_openai_store_insert_handles_multiple_managed_files_for_origin():
                 [
                     SimpleNamespace(
                         id="file_one",
+                        status="completed",
                         created_at=1,
                         filename="doc.md",
                         attributes={
@@ -2219,6 +2223,7 @@ def test_openai_store_insert_handles_multiple_managed_files_for_origin():
                     ),
                     SimpleNamespace(
                         id="file_two",
+                        status="completed",
                         created_at=2,
                         filename="doc.md",
                         attributes={
@@ -2239,7 +2244,7 @@ def test_openai_store_insert_handles_multiple_managed_files_for_origin():
 
         def upload_and_poll(self, **kwargs):
             self.upload_calls.append(kwargs)
-            return SimpleNamespace(id="file_new")
+            return SimpleNamespace(id="file_new", status="completed")
 
     class FakeFiles:
         def content(self, file_id):
@@ -2283,6 +2288,7 @@ def test_openai_store_insert_skipped_when_duplicate_cleanup_delete_fails():
                 [
                     SimpleNamespace(
                         id="file_one",
+                        status="completed",
                         created_at=1,
                         filename="doc.md",
                         attributes={
@@ -2293,6 +2299,7 @@ def test_openai_store_insert_skipped_when_duplicate_cleanup_delete_fails():
                     ),
                     SimpleNamespace(
                         id="file_two",
+                        status="completed",
                         created_at=2,
                         filename="doc.md",
                         attributes={
@@ -2313,7 +2320,7 @@ def test_openai_store_insert_skipped_when_duplicate_cleanup_delete_fails():
 
         def upload_and_poll(self, **kwargs):
             self.upload_calls.append(kwargs)
-            return SimpleNamespace(id="file_new")
+            return SimpleNamespace(id="file_new", status="completed")
 
     class FakeFiles:
         def content(self, file_id):
@@ -2361,7 +2368,7 @@ def test_openai_store_insert_returns_uploaded_file_id_when_new_document():
 
         def upload_and_poll(self, **kwargs):
             self.upload_calls.append(kwargs)
-            return SimpleNamespace(id="file_uploaded")
+            return SimpleNamespace(id="file_uploaded", status="completed")
 
     fake_vector_store_files = FakeVectorStoreFiles()
     fake_client = SimpleNamespace(
@@ -2403,7 +2410,7 @@ def test_openai_store_insert_rejects_too_many_user_attributes():
 
         def upload_and_poll(self, **kwargs):
             self.upload_calls.append(kwargs)
-            return SimpleNamespace(id="file_new")
+            return SimpleNamespace(id="file_new", status="completed")
 
     fake_vector_store_files = FakeVectorStoreFiles()
     fake_client = SimpleNamespace(
@@ -2449,7 +2456,7 @@ def test_openai_store_insert_ignores_matching_filename_without_internal_origin()
 
         def upload_and_poll(self, **kwargs):
             self.upload_calls.append(kwargs)
-            return SimpleNamespace(id="file_new")
+            return SimpleNamespace(id="file_new", status="completed")
 
     fake_vector_store_files = FakeVectorStoreFiles()
     fake_client = SimpleNamespace(
@@ -2503,7 +2510,7 @@ def test_openai_store_insert_ignores_unmanaged_matching_filename():
 
         def upload_and_poll(self, **kwargs):
             self.upload_calls.append(kwargs)
-            return SimpleNamespace(id="file_new")
+            return SimpleNamespace(id="file_new", status="completed")
 
     fake_vector_store_files = FakeVectorStoreFiles()
     fake_client = SimpleNamespace(
@@ -2541,6 +2548,7 @@ def test_openai_store_insert_keeps_existing_file_when_upload_fails():
                 [
                     SimpleNamespace(
                         id="file_old",
+                        status="completed",
                         created_at=1,
                         filename="doc.md",
                         attributes={
@@ -2622,6 +2630,7 @@ def test_openai_store_insert_serializes_replacement_for_same_origin():
                 snapshot = [
                     SimpleNamespace(
                         id=file["id"],
+                        status="completed",
                         created_at=file["created_at"],
                         filename=file["filename"],
                         attributes=dict(file["attributes"]),
@@ -2654,7 +2663,7 @@ def test_openai_store_insert_serializes_replacement_for_same_origin():
                     }
                 )
                 self.upload_calls.append(kwargs)
-            return SimpleNamespace(id=file_id)
+            return SimpleNamespace(id=file_id, status="completed")
 
     class FakeFiles:
         def content(self, file_id):
@@ -2715,6 +2724,7 @@ def test_openai_store_insert_raises_when_old_file_delete_fails():
                 [
                     SimpleNamespace(
                         id="file_old",
+                        status="completed",
                         created_at=1,
                         filename="doc.md",
                         attributes={
@@ -2739,7 +2749,7 @@ def test_openai_store_insert_raises_when_old_file_delete_fails():
 
         def upload_and_poll(self, **kwargs):
             self.upload_calls.append(kwargs)
-            return SimpleNamespace(id="file_new")
+            return SimpleNamespace(id="file_new", status="completed")
 
     class FakeFiles:
         def content(self, file_id):
@@ -2797,6 +2807,7 @@ def test_openai_store_insert_rolls_back_uploaded_file_when_old_file_delete_fails
             snapshot = [
                 SimpleNamespace(
                     id=file["id"],
+                    status="completed",
                     created_at=file["created_at"],
                     filename=file["filename"],
                     attributes=dict(file["attributes"]),
@@ -2830,7 +2841,7 @@ def test_openai_store_insert_rolls_back_uploaded_file_when_old_file_delete_fails
                 }
             )
             self.upload_calls.append(kwargs)
-            return SimpleNamespace(id=file_id)
+            return SimpleNamespace(id=file_id, status="completed")
 
     class FakeFiles:
         def content(self, file_id):
@@ -2980,6 +2991,7 @@ def test_openai_store_insert_updates_when_snapshot_download_forbidden():
                 [
                     SimpleNamespace(
                         id="file_old",
+                        status="completed",
                         created_at=1,
                         filename="doc.md",
                         attributes={
@@ -3000,7 +3012,7 @@ def test_openai_store_insert_updates_when_snapshot_download_forbidden():
 
         def upload_and_poll(self, **kwargs):
             self.upload_calls.append(kwargs)
-            return SimpleNamespace(id="file_new")
+            return SimpleNamespace(id="file_new", status="completed")
 
     class FakeFiles:
         def content(self, file_id):
@@ -3051,6 +3063,7 @@ def test_openai_store_insert_updates_when_snapshot_download_connection_error():
                 [
                     SimpleNamespace(
                         id="file_old",
+                        status="completed",
                         created_at=1,
                         filename="doc.md",
                         attributes={
@@ -3071,7 +3084,7 @@ def test_openai_store_insert_updates_when_snapshot_download_connection_error():
 
         def upload_and_poll(self, **kwargs):
             self.upload_calls.append(kwargs)
-            return SimpleNamespace(id="file_new")
+            return SimpleNamespace(id="file_new", status="completed")
 
     class FakeFiles:
         def content(self, file_id):

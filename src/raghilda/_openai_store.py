@@ -366,14 +366,20 @@ class OpenAIStore(BaseStore):
 
         with self._origin_lock(document.origin):
             content_hash = hashlib.sha256(document.content.encode("utf-8")).hexdigest()
-            existing_files = [
-                vector_store_file
-                for vector_store_file in self._iter_vector_store_files()
-                if self._matches_existing_origin(vector_store_file, document.origin)
-            ]
+            # Only indexed files can be skipped or replaced. Failed uploads
+            # are safe to clean up once we have a working copy.
+            indexed_files = []
+            failed_files = []
+            for entry in self._iter_vector_store_files():
+                if not self._matches_existing_origin(entry, document.origin):
+                    continue
+                if entry.status == "completed":
+                    indexed_files.append(entry)
+                elif entry.status in ("failed", "cancelled"):
+                    failed_files.append(entry)
             matching_files = [
                 vector_store_file
-                for vector_store_file in existing_files
+                for vector_store_file in indexed_files
                 if self._openai_file_matches_insert_request(
                     vector_store_file=vector_store_file,
                     expected_content_hash=content_hash,
@@ -381,28 +387,10 @@ class OpenAIStore(BaseStore):
                 )
             ]
             replaced_document = None
-            if existing_files and skip_if_unchanged and matching_files:
+            if skip_if_unchanged and matching_files:
                 keep_file = self._select_primary_vector_store_file(matching_files)
-                duplicate_files = [
-                    vector_store_file
-                    for vector_store_file in existing_files
-                    if getattr(vector_store_file, "id", None)
-                    != getattr(keep_file, "id", None)
-                ]
-                for vector_store_file in duplicate_files:
-                    try:
-                        self.client.vector_stores.files.delete(
-                            file_id=vector_store_file.id,
-                            vector_store_id=self.store_id,
-                        )
-                    except Exception as exc:  # noqa: BLE001
-                        logger.warning(
-                            "Skipping duplicate managed file cleanup for origin '%s' "
-                            "because delete failed for file '%s': %s",
-                            document.origin,
-                            getattr(vector_store_file, "id", None),
-                            exc,
-                        )
+                duplicates = [f for f in indexed_files if f.id != keep_file.id]
+                self._discard_files(document.origin, duplicates + failed_files)
                 current_document = self._snapshot_document_from_file(keep_file)
                 if current_document is None:
                     current_document = MarkdownDocument(
@@ -415,9 +403,9 @@ class OpenAIStore(BaseStore):
                     document=current_document,
                 )
 
-            if existing_files:
+            if indexed_files:
                 replaced_document = self._snapshot_document_from_file(
-                    self._select_primary_vector_store_file(existing_files)
+                    self._select_primary_vector_store_file(indexed_files)
                 )
 
             file_attributes = {
@@ -443,14 +431,14 @@ class OpenAIStore(BaseStore):
                 raise ValueError("OpenAI upload response missing file id.")
             # The SDK returns failed jobs from upload_and_poll(). Check before
             # removing any previously indexed version of this document.
-            if getattr(uploaded_file, "status", None) in ("failed", "cancelled"):
+            if uploaded_file.status != "completed":
                 message = f"OpenAI indexing {uploaded_file.status} for {document.origin} ({uploaded_file_id})"
                 if uploaded_file.last_error is not None:
                     message += f". {uploaded_file.last_error.message}"
                 raise RuntimeError(message)
-            if existing_files:
+            if indexed_files:
                 try:
-                    for vector_store_file in existing_files:
+                    for vector_store_file in indexed_files:
                         self.client.vector_stores.files.delete(
                             file_id=vector_store_file.id,
                             vector_store_id=self.store_id,
@@ -469,16 +457,32 @@ class OpenAIStore(BaseStore):
                             cleanup_error,
                         )
                     raise
+            self._discard_files(document.origin, failed_files)
             current_document = MarkdownDocument(
                 origin=document.origin,
                 content=document.content,
                 attributes=document.attributes,
             )
             return WriteResult(
-                action="replaced" if existing_files else "inserted",
+                action="replaced" if indexed_files else "inserted",
                 document=current_document,
                 replaced_document=replaced_document,
             )
+
+    def _discard_files(self, origin: str, files: Sequence[Any]) -> None:
+        """Best-effort cleanup of duplicates and unsuccessful uploads."""
+        for file in files:
+            try:
+                self.client.vector_stores.files.delete(
+                    file_id=file.id, vector_store_id=self.store_id
+                )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Failed to remove redundant file '%s' for origin '%s': %s",
+                    file.id,
+                    origin,
+                    exc,
+                )
 
     @contextmanager
     def _origin_lock(self, origin: str):
@@ -511,8 +515,6 @@ class OpenAIStore(BaseStore):
         expected_content_hash: str,
         expected_user_attributes: Mapping[str, str | int | float | bool],
     ) -> bool:
-        if getattr(vector_store_file, "status", None) in ("failed", "cancelled"):
-            return False
         attributes = dict(getattr(vector_store_file, "attributes", None) or {})
         if (
             attributes.get(_INTERNAL_CONTENT_HASH_ATTRIBUTE_KEY)

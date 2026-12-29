@@ -115,12 +115,50 @@ def test_openai_from_files_reports_indexing_failure_and_allows_retry(
     files.upload_and_poll.return_value = SimpleNamespace(
         id="file_2", status="completed"
     )
-    openai_client.files.content.return_value.content = memo.read_bytes()
     store = OpenAIStore(client=openai_client, store_id="vs_123")
-    store.upsert(
+    result = store.upsert(
         MarkdownDocument(origin=memo.resolve().as_uri(), content=memo.read_text())
     )
-    assert files.upload_and_poll.call_count == 2
+    assert result.action == "inserted"
+    assert result.replaced_document is None
+    files.delete.assert_called_once_with(file_id=failed.id, vector_store_id="vs_123")
+
+
+def test_openai_retry_replaces_the_last_indexed_document(openai_client):
+    store = OpenAIStore(client=openai_client, store_id="vs_123")
+    original = MarkdownDocument(origin="memo", content="Birch only.")
+    update = MarkdownDocument(origin="memo", content="Birch and Alder.")
+    files = openai_client.vector_stores.files
+    store.upsert(original)
+    indexed = files.upload_and_poll.return_value
+    indexed.attributes = files.upload_and_poll.call_args.kwargs["attributes"]
+    files.list.return_value.data = [indexed]
+    openai_client.files.content.side_effect = lambda file_id: SimpleNamespace(
+        content=original.content if file_id == indexed.id else update.content
+    )
+
+    failed = SimpleNamespace(id="file_2", status="failed", last_error=None)
+    files.upload_and_poll.return_value = failed
+    with pytest.raises(RuntimeError, match="indexing failed"):
+        store.upsert(update)
+    files.delete.assert_not_called()
+
+    failed.attributes = files.upload_and_poll.call_args.kwargs["attributes"]
+    files.list.return_value.data = [indexed, failed]
+    retry = SimpleNamespace(id="file_3", status="completed")
+    files.upload_and_poll.return_value = retry
+    searchable = {indexed.id, retry.id}
+
+    def delete(*, file_id, vector_store_id):
+        if file_id == failed.id:
+            raise RuntimeError("cannot remove failed upload")
+        searchable.remove(file_id)
+
+    files.delete.side_effect = delete
+    result = store.upsert(update)
+    assert result.action == "replaced"
+    assert result.replaced_document == original
+    assert searchable == {retry.id}
 
 
 def test_openai_from_files_uploads_whole_document_and_omits_offsets(

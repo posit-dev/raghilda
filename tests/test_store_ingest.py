@@ -471,7 +471,7 @@ class _FakeVectorStoreFiles:
 
     def upload_and_poll(self, **kwargs):
         self.uploads.append(kwargs)
-        return SimpleNamespace(id=f"file-{len(self.uploads)}")
+        return SimpleNamespace(id=f"file-{len(self.uploads)}", status="completed")
 
     def delete(self, **kwargs):
         raise AssertionError("delete should not be called")
