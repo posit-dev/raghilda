@@ -46,8 +46,8 @@ for hit in store.retrieve("Which latches are approved for Alder?", top_k=3):
 ```
 
 To run the whole workflow locally with embeddings, a reranker and a chat
-model, install `raghilda[sentence-transformers]` and `chatlas`. This example
-uses a local Ollama server with `qwen3:4b` installed.
+model, install `raghilda[sentence-transformers]` and `chatlas>=0.23.0`.
+This example uses a local Ollama server with `qwen3:4b` installed.
 
 ```python
 from chatlas import ChatOllama

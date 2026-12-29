@@ -110,7 +110,7 @@ with ChatOllama(
     chat.chat("Can we replace H70 revision C with Q9 on Alder assemblies?")
 ```
 
-This example needs `chatlas` and an Ollama server with `qwen3:4b` installed.
+This example needs `chatlas>=0.23.0` and an Ollama server with `qwen3:4b` installed.
 The model receives the passages, including their source paths. Keep that in
 mind when choosing a provider. See [Using RAG with chatlas](chatlas-integration.qmd)
 for more options.
