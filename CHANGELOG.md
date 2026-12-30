@@ -26,6 +26,8 @@
 
 ### Changed
 
+- `OpenAIStore.size()` counts successfully indexed files. Pending, failed and
+  cancelled uploads no longer contribute to the count.
 - DuckDB and PostgreSQL combine vector and keyword results using weighted
   reciprocal rank fusion. DuckDB, PostgreSQL and ChromaDB merge overlaps
   after selection and keep each passage at its best matching chunk's rank.
@@ -34,6 +36,8 @@
 
 - Interrupting `ingest()` waits for active writes to finish before returning
   control to the caller.
+- OpenAI stores report failed or cancelled indexing jobs, keep any previously
+  indexed version and wait for pending uploads when retrying the same document.
 - `EmbeddingNVIDIA` now appears in the API reference.
 
 ## 0.2.1
