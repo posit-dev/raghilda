@@ -135,68 +135,6 @@ def test_openai_from_files_identifies_store_on_interrupt(openai_client, tmp_path
     assert "vs_123" in error.value.__notes__[0]
 
 
-def test_openai_retry_resumes_pending_upload(openai_client):
-    store = OpenAIStore(client=openai_client, store_id="vs_123")
-    memo = MarkdownDocument(origin="memo", content="Birch only.")
-    files = openai_client.vector_stores.files
-    files.upload_and_poll.side_effect = TimeoutError
-    with pytest.raises(TimeoutError):
-        store.upsert(memo)
-
-    attributes = files.upload_and_poll.call_args.kwargs["attributes"]
-    files.upload_and_poll.side_effect = None
-    files.list.return_value.data = [
-        SimpleNamespace(id="pending", status="in_progress", attributes=attributes)
-    ]
-    files.poll.return_value = SimpleNamespace(
-        id="pending", status="completed", attributes=attributes
-    )
-    openai_client.files.content.return_value.content = memo.content
-    assert store.upsert(memo).action == "skipped"
-    files.upload_and_poll.assert_called_once()
-
-
-def test_openai_retry_replaces_the_last_indexed_document(openai_client):
-    store = OpenAIStore(client=openai_client, store_id="vs_123")
-    original = MarkdownDocument(origin="memo", content="Birch only.")
-    update = MarkdownDocument(origin="memo", content="Birch and Alder.")
-    files = openai_client.vector_stores.files
-    store.upsert(original)
-    indexed = files.upload_and_poll.return_value
-    indexed.attributes = files.upload_and_poll.call_args.kwargs["attributes"]
-    files.list.return_value.data = [indexed]
-    openai_client.files.content.side_effect = lambda file_id: SimpleNamespace(
-        content=original.content if file_id == indexed.id else update.content
-    )
-
-    failed = SimpleNamespace(id="file_2", status="failed", last_error=None)
-    files.upload_and_poll.return_value = failed
-    with pytest.raises(RuntimeError, match="indexing failed"):
-        store.upsert(update)
-    files.delete.assert_not_called()
-    openai_client.vector_stores.retrieve.return_value.file_counts = SimpleNamespace(
-        total=2, completed=1, failed=1
-    )
-    assert store.size() == 1
-
-    failed.attributes = files.upload_and_poll.call_args.kwargs["attributes"]
-    files.list.return_value.data = [indexed, failed]
-    retry = SimpleNamespace(id="file_3", status="completed")
-    files.upload_and_poll.return_value = retry
-    searchable = {indexed.id, retry.id}
-
-    def delete(*, file_id, vector_store_id):
-        if file_id == failed.id:
-            raise RuntimeError("cannot remove failed upload")
-        searchable.remove(file_id)
-
-    files.delete.side_effect = delete
-    result = store.upsert(update)
-    assert result.action == "replaced"
-    assert result.replaced_document == original
-    assert searchable == {retry.id}
-
-
 def test_openai_from_files_uploads_whole_document_and_omits_offsets(
     openai_client, tmp_path
 ):

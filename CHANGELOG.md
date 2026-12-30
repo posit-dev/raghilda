@@ -40,10 +40,10 @@
 
 ### Fixed
 
-- Interrupting `ingest()` or `from_files()` waits for active writes to finish
-  before returning control to the caller.
-- OpenAI stores now report failed or cancelled indexing jobs, keep any
-  previously indexed version and allow retrying the same document.
+- Interrupting `ingest()` waits for active writes to finish before returning
+  control to the caller.
+- OpenAI stores report failed or cancelled indexing jobs, keep any previously
+  indexed version and wait for pending uploads when retrying the same document.
 - `EmbeddingNVIDIA` now appears in the API reference.
 
 ## 0.2.1
