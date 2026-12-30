@@ -169,6 +169,31 @@ def test_openai_from_files_identifies_store_on_interrupt(openai_client, tmp_path
     assert "vs_123" in error.value.__notes__[0]
 
 
+def test_openai_from_files_checks_encoded_origin_before_upload(openai_client, tmp_path):
+    memo = tmp_path / ("件" * 56 + ".md")
+    memo.write_text("Birch only.")
+    with pytest.raises(ValueError, match="512") as error:
+        OpenAIStore.from_files(memo, name="buyers")
+    assert memo.resolve().as_uri() in str(error.value)
+    openai_client.vector_stores.files.upload_and_poll.assert_not_called()
+
+
+@pytest.mark.parametrize("key, value", [("k" * 65, "memo"), ("kind", "x" * 513)])
+def test_openai_from_files_checks_attributes_before_upload(
+    openai_client, tmp_path, key: str, value: str
+):
+    memo = tmp_path / "memo.md"
+    memo.write_text("Birch only.")
+    with pytest.raises(ValueError, match=key):
+        OpenAIStore.from_files(
+            memo,
+            name="buyers",
+            attributes={key: str},
+            file_attributes=lambda path: {key: value},
+        )
+    openai_client.vector_stores.files.upload_and_poll.assert_not_called()
+
+
 def test_openai_from_files_uploads_whole_document_and_omits_offsets(
     openai_client, tmp_path
 ):

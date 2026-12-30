@@ -151,10 +151,12 @@ for exact identifiers.
 - `ChromaDBStore.from_files(paths, name="buyers")` uses ChromaDB's default
   embedding function unless you pass `embed=`.
 - `OpenAIStore.from_files(paths, name="buyers")` uploads converted documents,
-  origins and attributes to OpenAI for chunking and indexing. If the import
-  stops after the store is created, the exception includes the store ID.
-  Use `OpenAIStore.connect(store_id)` to reopen it. OpenAI may still finish
-  indexing a file it has received.
+  origins and attributes to OpenAI for chunking and indexing. OpenAI limits
+  attribute names to 64 characters and string values to 512 characters.
+  The 512-character limit also applies to the file URI after encoding.
+  If the import stops after the store is created, the exception includes the
+  store ID. Use `OpenAIStore.connect(store_id)` to reopen it. OpenAI may still
+  finish indexing a file it has received.
 
 `from_files()` creates a new store once. It doesn't monitor the folder.
 If ingestion fails partway through, earlier writes can remain. To update a

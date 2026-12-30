@@ -171,6 +171,9 @@ class OpenAIStore(BaseStore):
 
         Uploads the converted Markdown, file origins and attributes to OpenAI.
         OpenAI splits and embeds the documents. Each source is uploaded once.
+        File attribute names can have up to 64 characters and string values
+        up to 512 characters, including the encoded file URI.
+
         If the import fails or you interrupt it after store creation, the
         exception includes the store ID for use with `OpenAIStore.connect()`.
         OpenAI may still finish indexing a file it has already received.
@@ -369,8 +372,19 @@ class OpenAIStore(BaseStore):
         )
         attributes = _normalize_openai_attributes(resolved_attributes)
         _ensure_openai_user_attribute_limit(len(attributes))
-        content = document.content.encode("utf-8")
         attributes[_INTERNAL_ORIGIN_ATTRIBUTE_KEY] = document.origin
+        # The SDK uploads the bytes before it attaches the file and attributes.
+        # Reject oversized attributes here so the file cannot be left unattached.
+        for key, value in attributes.items():
+            if len(key) > 64:
+                raise ValueError(
+                    f"OpenAI attribute name {key!r} exceeds 64 characters for {document.origin}"
+                )
+            if isinstance(value, str) and len(value) > 512:
+                raise ValueError(
+                    f"OpenAI attribute {key!r} exceeds 512 characters for {document.origin}"
+                )
+        content = document.content.encode("utf-8")
         attributes[_INTERNAL_CONTENT_HASH_ATTRIBUTE_KEY] = hashlib.sha256(
             content
         ).hexdigest()
