@@ -1,3 +1,5 @@
+import json
+
 import psycopg2
 import pytest
 
@@ -41,13 +43,19 @@ def pg_con():
     con.close()
 
 
-def test_postgres_from_files(tmp_path, pg_con):
-    memo = tmp_path / "approval.md"
+def test_postgres_from_files_scopes_search_to_an_encoded_origin(tmp_path, pg_con):
+    memo = tmp_path / "Alder revision #3.md"
     memo.write_text("Engineering approved the Birch assembly.")
-    store = PostgreSQLStore.from_files(memo, con=pg_con)
-    hit = store.retrieve("engineering", top_k=1)[0]
-    assert hit.origin == memo.resolve().as_uri()
-    assert hit.text == memo.read_text()
+    (tmp_path / "quote.md").write_text("Waiting for engineering approval.")
+    store = PostgreSQLStore.from_files(tmp_path, con=pg_con, embed=FakeEmbedding())
+    origin = memo.resolve().as_uri()
+    tool = store.as_tool(
+        attributes_filter={"type": "eq", "key": "origin", "value": origin}
+    )
+    hits = json.loads(tool("engineering"))
+    assert [(hit["origin"], hit["text"]) for hit in hits] == [
+        (origin, memo.read_text())
+    ]
 
 
 def test_create_store(pg_con):

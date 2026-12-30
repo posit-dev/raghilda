@@ -823,6 +823,10 @@ class PostgreSQLStore(BaseStore):
             allowed_columns=self._filterable_columns(),
             column_expr=pg_column_expression,
         )
+        # psycopg2 interprets % even in quoted literals such as file://...%20...
+        # Only the filter is literal SQL. The search terms and limits use %s.
+        if compiled_filter:
+            compiled_filter = compiled_filter.replace("%", "%%")
         columns = "origin, start_index, end_index, char_count, context, chunk_id"
         searches = []
         params: list[Any] = []
