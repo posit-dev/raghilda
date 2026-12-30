@@ -263,7 +263,9 @@ the Cloudflare crawl request.
 
 `store.ingest()` upserts each prepared document and returns an `IngestSummary`
 with counts for inserted, replaced, and skipped documents. The input stream is
-consumed lazily, and `prepare` runs in the worker pool.
+consumed lazily, and `prepare` runs in the worker pool. If you interrupt an
+import, `ingest()` waits for active writes to finish. Documents already
+written stay in the store.
 
 ```{python}
 #| eval: false

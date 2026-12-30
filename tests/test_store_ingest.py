@@ -359,16 +359,22 @@ def test_base_store_ingest_ignores_cancelled_sibling_when_worker_failed(
         store.ingest(documents, max_workers=2)
 
 
-def test_base_store_ingest_propagates_worker_cancelled_error() -> None:
+@pytest.mark.parametrize("error", [CancelledError, KeyboardInterrupt])
+def test_base_store_ingest_stops_worker_before_propagating_error(
+    error: type[BaseException],
+) -> None:
     store = _RecordingStore()
     documents = [MarkdownDocument(origin="doc-1", content="# One")]
 
-    def prepare(document: MarkdownDocument) -> MarkdownDocument:
-        del document
-        raise CancelledError("prepare cancelled")
+    workers: list[threading.Thread] = []
 
-    with pytest.raises(CancelledError, match="prepare cancelled"):
-        store.ingest(documents, prepare=prepare, max_workers=1)
+    def prepare(document: MarkdownDocument) -> MarkdownDocument:
+        workers.append(threading.current_thread())
+        raise error("prepare cancelled")
+
+    with pytest.raises(error, match="prepare cancelled"):
+        store.ingest(documents, prepare=prepare)
+    assert not workers[0].is_alive()
 
 
 def test_postgresql_store_ingest_serializes_upsert_calls() -> None:
@@ -471,7 +477,7 @@ class _FakeVectorStoreFiles:
 
     def upload_and_poll(self, **kwargs):
         self.uploads.append(kwargs)
-        return SimpleNamespace(id=f"file-{len(self.uploads)}")
+        return SimpleNamespace(id=f"file-{len(self.uploads)}", status="completed")
 
     def delete(self, **kwargs):
         raise AssertionError("delete should not be called")
