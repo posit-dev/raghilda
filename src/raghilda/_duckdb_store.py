@@ -25,6 +25,7 @@ from ._attributes import (
     merge_attribute_values,
     normalize_attributes_spec,
 )
+from ._files import FileAttributes, read_files
 from ._ranking import candidate_count, fuse, select_chunks
 from ._store import BaseStore, WriteResult
 from ._store_metadata import (
@@ -32,6 +33,8 @@ from ._store_metadata import (
     attributes_schema_from_spec,
 )
 from .chunk import Chunk, MarkdownChunk, Metric, RetrievedChunk
+from .chunker import MarkdownChunker
+from .crawl import RootsInput
 from .document import ChunkedMarkdownDocument, Document
 from .embedding import EmbeddingProvider, EmbedInputType, embedding_from_config
 from .reranker import Reranker
@@ -244,6 +247,48 @@ class DuckDBStore(BaseStore):
         )
 
         return DuckDBStore(con, metadata)
+
+    @classmethod
+    def from_files(
+        cls,
+        paths: RootsInput,
+        *,
+        location: str | Path = ":memory:",
+        embed: EmbeddingProvider | None = None,
+        attributes: AttributesSchemaSpec | None = None,
+        file_attributes: FileAttributes | None = None,
+    ) -> "DuckDBStore":
+        """Create and index a DuckDB store from local files.
+
+        Reads documents, splits them with `MarkdownChunker` and builds the
+        BM25 index. The returned store is ready for `retrieve()`.
+
+        Parameters
+        ----------
+        paths
+            A file, directory or sequence of paths. Directories are searched
+            recursively for Markdown, text and PDF files. Install `raghilda[pdf]`
+            for PDF conversion.
+        location
+            New database file or `":memory:"` (default). Use `connect()` to
+            reopen an existing store.
+        embed
+            Optional embedding provider for hybrid search. The default is
+            keyword search.
+        attributes
+            Optional attribute schema as in `create()`.
+        file_attributes
+            Function mapping the resolved path of a file to its attributes.
+        """
+        documents = read_files(paths, file_attributes)
+        store = cls.create(location, embed=embed, attributes=attributes)
+        try:
+            store.ingest(documents, prepare=MarkdownChunker().chunk)
+            store.build_index("bm25")
+        except BaseException:
+            store.con.close()
+            raise
+        return store
 
     @staticmethod
     def create(

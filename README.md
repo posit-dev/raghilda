@@ -27,12 +27,43 @@ raghilda handles the complete RAG pipeline:
 1. document Processing: convert documents to Markdown using MarkItDown
 2. text chunking: split text at semantic boundaries (headings, paragraphs, sentences)
 3. embedding: generate vector representations via OpenAI or other providers
-4. storage: store chunks and embeddings in DuckDB, ChromaDB, or OpenAI Vector Stores
-5. retrieval: find relevant chunks using similarity search or BM25
+4. storage: store chunks and embeddings in DuckDB, PostgreSQL, ChromaDB, or OpenAI Vector Stores
+5. retrieval: rank passages using keyword search, vector similarity, and optional reranking
 
 Each step is an ordinary, inspectable Python object with sensible defaults, so you can run the whole pipeline as-is and customize any stage when you need to.
 
-## Usage
+## Search local files
+
+Create an in-memory DuckDB store from a directory of Markdown and text files.
+Keyword search works without an API key. For PDFs, install `raghilda[pdf]`.
+
+```python
+from raghilda.store import DuckDBStore
+
+store = DuckDBStore.from_files("purchasing/")
+for hit in store.retrieve("Which latches are approved for Alder?", top_k=3):
+    print(hit.origin, hit.text)
+```
+
+To run the whole workflow locally with embeddings, a reranker and a chat
+model, install `raghilda[sentence-transformers]` and `chatlas>=0.23.0`.
+This example uses a local Ollama server with `qwen3:4b` installed.
+
+```python
+from chatlas import ChatOllama
+from raghilda.embedding import EmbeddingSentenceTransformers
+from raghilda.reranker import RerankerSentenceTransformers
+from raghilda.store import DuckDBStore
+
+store = DuckDBStore.from_files("purchasing/", embed=EmbeddingSentenceTransformers())
+reranker = RerankerSentenceTransformers()
+
+with ChatOllama(model="qwen3:4b") as chat:
+    chat.register_tool(store.as_tool(top_k=3, reranker=reranker))
+    chat.chat("Search the files for approved Alder latches and cite the source.")
+```
+
+## Index a website
 
 ```python
 from raghilda.store import DuckDBStore

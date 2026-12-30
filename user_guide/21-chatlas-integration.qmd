@@ -3,9 +3,10 @@ title: "Using RAG with chatlas"
 guide-section: "Using Your Store"
 ---
 
-While raghilda builds the knowledge store, [chatlas](https://posit-dev.github.io/chatlas/) can handle the conversation part. The integration point between the two is a Python function that you register as a tool with chatlas. When the LLM decides it needs information from your store, it calls that function, receives the relevant chunks, and incorporates them into its answer.
-
-This page will walk you through the pattern step by step. It assumes you already have a populated store (look over [Core Concepts](getting-started.qmd) or [Crawling and Ingestion](crawling-and-ingestion.qmd) if you need to build one first).
+Use `store.as_tool()` to give a [chatlas](https://posit-dev.github.io/chatlas/)
+model access to a raghilda store. The model can search as it answers questions
+and cite the documents it used. If you have a folder of documents, start with
+[Searching files](searching-files.qmd) to build a store and try a local model.
 
 ## Connecting to a store
 
@@ -19,41 +20,29 @@ store = DuckDBStore.connect("quarto_docs.db", read_only=True)
 print(f"Store contains {store.size()} documents")
 ```
 
-Any raghilda store backend works here: `DuckDBStore`, `ChromaDBStore`, or `OpenAIStore`. The rest of the code is identical regardless of the backend.
+The same tool works with DuckDB, PostgreSQL, ChromaDB and OpenAI stores.
+Keep the store open while the chat session is using it.
 
-## Defining a search tool
+## Creating a search tool
 
-chatlas discovers tools through plain Python functions. The function's docstring and type hints tell the model what the tool does and what arguments it accepts. A retrieval tool might look like this:
+`as_tool()` returns an ordinary Python function. Try it directly before
+connecting a model.
 
 ```{python}
 #| eval: false
 import json
 
-def search_docs(query: str, num_results: int = 5) -> str:
-    """
-    Search the documentation for relevant information.
-
-    Parameters
-    ----------
-    query
-        A description of what to look for.
-    num_results
-        The number of relevant passages to return (default of `5`).
-    """
-    chunks = store.retrieve(query, top_k=num_results, deoverlap=True)
-    return json.dumps(
-        [{"text": chunk.text, "context": chunk.context} for chunk in chunks]
-    )
+search_docs = store.as_tool(top_k=5)
+for passage in json.loads(search_docs("Quarto citations")):
+    print(passage["origin"], passage["text"][:200])
 ```
 
-There are a few things we should take note of:
-
-- The function captures the `store` variable from the surrounding scope. This is a normal Python closure: as long as `store` is defined before the function is called, the reference works.
-- The docstring is sent to the model as part of the tool description. Write it for the LLM: be specific about when the tool should be used and what `query=` should contain.
-- The return value must be a string because LLM tool-calling APIs transmit results as text. JSON works really well here because it preserves structure without requiring the model to parse anything unusual.
-- `deoverlap=True` (the default) merges overlapping chunks from the same document so the model receives coherent passages rather than repetitive fragments.
-
-The goal is a function that returns enough context for the model to answer accurately, but not so much that it drowns the prompt in noise. Start with a simple version like the one above and refine the docstring and return format once you can observe how the model uses the results.
+The tool accepts one argument, `query`. You set the number of chunks to
+select, any [attribute filter](attribute-filters.qmd) and an optional
+[reranker](ranking-and-reranking.qmd). The tool serializes the results of
+`retrieve()` as JSON, including heading context and available source offsets.
+Sources can include absolute file paths. Choose a model provider that can
+receive those paths and the retrieved content.
 
 ## Registering the tool and chatting
 
@@ -70,7 +59,7 @@ chat = ChatOpenAI(
         "Use the search_docs tool to find relevant information before answering."
     ),
 )
-chat.register_tool(search_docs)
+chat.register_tool(search_docs, name="search_docs")
 
 chat.chat("How do I add citations to a Quarto document?")
 ```
@@ -110,74 +99,42 @@ print(response)
 
 All three modes use the same registered tools and conversation history. The choice depends on where your code runs: `.console()` for quick experimentation in a terminal, `.stream()` for user-facing applications where perceived latency matters, and `.chat_async()` for server-side code that handles multiple requests concurrently.
 
-## Tailoring retrieval to the tool's purpose
+## Give each tool a scope
 
-The tool function is where you control retrieval quality. Here are adjustments worth considering:
-
-Every `RetrievedChunk` carries an `.origin` attribute that records where the chunk came from (typically a URL or file path). Including it in the JSON response lets the model cite its sources when answering:
-
-```{python}
-#| eval: false
-def search_docs(query: str, num_results: int = 5) -> str:
-    """Search the documentation for relevant information."""
-    chunks = store.retrieve(query, top_k=num_results, deoverlap=True)
-    return json.dumps([
-        {
-            "text": chunk.text,
-            "context": chunk.context,
-            "source": chunk.origin,
-        }
-        for chunk in chunks
-    ])
-```
-
-Adding `"source": chunk.origin` to the returned dictionary is all it takes. Once the model sees URLs or paths alongside the text, it can reference them in its answer without any additional prompting.
-
-When a store indexes content from multiple sources or sections, you can pass an `attributes_filter=` argument to `retrieve()` to restrict results to a subset. The filter uses a SQL-like expression (`"section = 'guide'"`) that matches against the attributes defined in your store's schema:
+If a store indexes both API documentation and tutorials, it can supply
+separate tools for each. This example assumes that the store has a
+`section` attribute. Start a new chat and register the two scoped tools.
 
 ```{python}
 #| eval: false
-def search_guides(query: str) -> str:
-    """Search only the user guide section of the documentation."""
-    chunks = store.retrieve(
-        query,
-        top_k=5,
-        attributes_filter="section = 'guide'",
-    )
-    return json.dumps([{"text": chunk.text} for chunk in chunks])
+chat = ChatOpenAI(model="gpt-5.5")
+chat.register_tool(
+    store.as_tool(top_k=3, attributes_filter="section = 'reference'"),
+    name="search_api_reference",
+)
+chat.register_tool(
+    store.as_tool(top_k=5, attributes_filter="section = 'tutorial'"),
+    name="search_tutorials",
+)
 ```
 
-Here only chunks whose `section` attribute equals `'guide'` are considered. This keeps retrieval focused and avoids pulling in, for example, API reference text when the user asks a conceptual question. See [Attribute Filters](attribute-filters.qmd) for more on defining and using attribute schemas.
+The model can select a tool and supply a query. Each filter applies before
+ranking and stays fixed throughout the chat. Register only the tools the user
+is allowed to use.
 
-You can also register several tool functions on the same chat, each backed by a different filter or even a different store. The model decides which tool to invoke based on the docstrings, so give each function a clear description of what it covers:
+## Customize the response
+
+For a different output format, call `retrieve()` directly in your own function.
+For example, a store may use internal file paths as origins. If a model only
+needs the text and headings, you can leave the paths out of the response.
 
 ```{python}
 #| eval: false
-def search_api_reference(query: str) -> str:
-    """Search the API reference for function signatures and parameters."""
-    chunks = store.retrieve(
-        query,
-        top_k=3,
-        attributes_filter="section = 'reference'",
-    )
-    return json.dumps([{"text": chunk.text} for chunk in chunks])
-
-def search_tutorials(query: str) -> str:
-    """Search the tutorials for step-by-step instructions and examples."""
-    chunks = store.retrieve(
-        query,
-        top_k=5,
-        attributes_filter="section = 'tutorial'",
-    )
-    return json.dumps([{"text": chunk.text} for chunk in chunks])
-
-chat.register_tool(search_api_reference)
-chat.register_tool(search_tutorials)
+def search_guide(query: str) -> str:
+    """Search the user guide for instructions and examples."""
+    chunks = store.retrieve(query, top_k=5, attributes_filter="section = 'guide'")
+    return json.dumps([{"text": c.text, "context": c.context} for c in chunks])
 ```
-
-With two tools registered, a question like `"What arguments does `ChatOpenAI` accept?"` routes to `search_api_reference`, while `"How do I set up streaming in a Shiny app?"` routes to `search_tutorials`. The model makes the choice on each turn, and you can observe which tool it selects by watching the tool-call display in `.chat()` or `.console()`.
-
-None of these adjustments require any changes to chatlas itself. The retrieval logic lives entirely in your tool functions, which means you can iterate on what gets returned, how many results to include, and how to filter without touching the chat configuration. That separation is deliberate and it keeps the conversational layer stable while you tune retrieval independently.
 
 ## Choosing a model provider
 
@@ -190,7 +147,7 @@ Anthropic's Claude models tend to follow tool-calling instructions closely and p
 from chatlas import ChatAnthropic
 
 chat = ChatAnthropic(model="claude-opus-4-8")
-chat.register_tool(search_docs)
+chat.register_tool(search_docs, name="search_docs")
 ```
 
 Google's Gemini models offer a generous free tier, which is useful for prototyping before committing to a paid API:
@@ -200,17 +157,17 @@ Google's Gemini models offer a generous free tier, which is useful for prototypi
 from chatlas import ChatGoogle
 
 chat = ChatGoogle(model="gemini-3.5-flash")
-chat.register_tool(search_docs)
+chat.register_tool(search_docs, name="search_docs")
 ```
 
-Ollama runs models locally, so nothing leaves your machine. This matters when the store contains proprietary or sensitive material:
+With a local Ollama server, choose a model that supports tool calling. To keep the documents and queries on your machine, use a local store, embedding provider and reranker as well.
 
 ```{python}
 #| eval: false
 from chatlas import ChatOllama
 
-chat = ChatOllama(model="Llama-3.3-8B-Instruct")
-chat.register_tool(search_docs)
+chat = ChatOllama(model="qwen3:4b")
+chat.register_tool(search_docs, name="search_docs")
 ```
 
 The [chatlas model choice documentation](https://posit-dev.github.io/chatlas/get-started/models.html) lists all available providers. Switching between them requires changing only the constructor call; the registered tools, system prompt, and conversation history carry over if you assign them to a new chat object.
@@ -265,29 +222,7 @@ def get_store() -> DuckDBStore:
 
 
 def main():
-    import json
-
     store = get_store()
-
-    def search_chatlas_docs(query: str, num_results: int = 5) -> str:
-        """
-        Search the chatlas documentation.
-
-        Use this tool when the user asks about chatlas features,
-        API usage, model providers, tool calling, or streaming.
-
-        Parameters
-        ----------
-        query
-            A description of what to look for.
-        num_results
-            Number of passages to return (default of 5).
-        """
-        chunks = store.retrieve(query, top_k=num_results, deoverlap=True)
-        return json.dumps(
-            [{"text": chunk.text, "context": chunk.context} for chunk in chunks]
-        )
-
     chat = ChatOpenAI(
         model="gpt-5.5",
         system_prompt=(
@@ -295,7 +230,7 @@ def main():
             "Always use the search tool before answering."
         ),
     )
-    chat.register_tool(search_chatlas_docs)
+    chat.register_tool(store.as_tool(top_k=5), name="search_chatlas_docs")
     chat.console()
 
 

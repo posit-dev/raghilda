@@ -75,7 +75,9 @@ print(f"Found {len(links)} pages")
 
 The `depth` parameter controls how many levels of links to follow, and `children_only=True` restricts crawling to pages under the starting URL.
 
-You can also work with local files or provide a list of URLs directly:
+For local documents, [search files](searching-files.qmd) with
+`DuckDBStore.from_files("docs/")` to handle reading, chunking and indexing
+in one call. You can also select paths yourself.
 
 ```{python}
 #| eval: false
@@ -217,20 +219,13 @@ from chatlas import ChatOpenAI
 # Connect to existing store
 store = DuckDBStore.connect("quarto_docs.db", read_only=True)
 
-# Define a search tool
-def search_docs(query: str) -> str:
-    """Search the Quarto documentation for relevant information."""
-    import json
-    chunks = store.retrieve(query, top_k=5, deoverlap=True)
-    return json.dumps([{"text": chunk.text, "context": chunk.context} for chunk in chunks])
-
 # Create chat with RAG tool
 chat = ChatOpenAI(
     model="gpt-4o-mini",
     system_prompt="""Answer questions about Quarto using the search tool.
 Always search the documentation before answering.""",
 )
-chat.register_tool(search_docs)
+chat.register_tool(store.as_tool(top_k=5), name="search_docs")
 
 # Ask a question
 chat.chat("How do I add citations to a Quarto document?")
@@ -243,7 +238,7 @@ To reuse an existing store:
 ```{python}
 #| eval: false
 store = DuckDBStore.connect("quarto_docs.db")
-print(f"Store contains {store.size()} chunks")
+print(f"Store contains {store.size()} documents")
 ```
 
 The embedding configuration is automatically restored, so you can immediately start retrieving.

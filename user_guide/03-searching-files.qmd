@@ -1,0 +1,164 @@
+---
+title: Searching files
+guide-section: Get Started
+---
+
+`DuckDBStore.from_files()` reads a file or directory, splits the documents
+into chunks and builds a searchable index. By default it uses keyword search
+and keeps the database in memory.
+
+```{python}
+#| eval: false
+from raghilda.store import DuckDBStore
+
+store = DuckDBStore.from_files("purchasing/")
+for hit in store.retrieve("Which assembly can use the replacement latch?", top_k=3):
+    print(hit.origin, hit.text)
+```
+
+Pass a path or a list of paths. Directories are searched recursively for
+`.md`, `.markdown`, `.txt` and `.pdf` files. For PDF conversion, install
+`raghilda[pdf]`. If you need other formats or a custom chunker, use
+[the crawler and ingestion APIs](crawling-and-ingestion.qmd).
+
+## Search engineering approvals and supplier quotes
+
+A supplier offers a replacement latch. Before ordering it, the buyer needs
+to check whether engineering approved that part for the Alder assembly.
+We can keep both kinds of documents in one store and search them separately.
+
+Here are two example files in a temporary directory.
+
+```{python}
+#| warning: false
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from raghilda.store import DuckDBStore
+
+tmp = TemporaryDirectory()
+folder = Path(tmp.name)
+(folder / "engineering").mkdir()
+(folder / "quotes").mkdir()
+
+memo = folder / "engineering" / "EC-44.md"
+memo.write_text(
+    "The Q9 latch can replace H70 revision C on Birch assemblies only. "
+    "The Alder mounting pattern has not been validated."
+)
+quote = folder / "quotes" / "Q-81.txt"
+_ = quote.write_text("We can supply 40 Q9 latches from Leeds by 10 May.")
+```
+
+Use the parent directory as a document attribute. The `file_attributes`
+function receives the resolved path of each file. Here it assigns the value
+`"engineering"` or `"quotes"` to `kind`.
+
+```{python}
+db = folder / "purchasing.duckdb"
+store = DuckDBStore.from_files(
+    folder,
+    location=db,
+    attributes={"kind": str},
+    file_attributes=lambda path: {"kind": path.parent.name},
+)
+
+question = "Can we use this latch on Alder?"
+hits = store.retrieve(question, attributes_filter="kind = 'engineering'")
+for hit in hits:
+    print(Path(hit.origin).name, hit.text)
+store.con.close()
+```
+
+The engineering memo limits approval to Birch. The delivery date in a quote
+doesn't establish whether the latch fits Alder.
+
+## Reopen the store and use it as a tool
+
+Use `connect()` to search the saved database without reading the files again.
+You can also turn any existing store into a search tool.
+
+```{python}
+import json
+
+store = DuckDBStore.connect(db, read_only=True)
+approvals = store.as_tool(top_k=3, attributes_filter="kind = 'engineering'")
+quotes = store.as_tool(top_k=3, attributes_filter="kind = 'quotes'")
+
+for passage in json.loads(quotes("latches")):
+    print(Path(passage["origin"]).name, passage["text"])
+```
+
+The tool returns a JSON list containing the text, heading context and
+origin of each passage. When available, `start_index` and `end_index` mark
+the slice in the converted Markdown. An empty list means no matches.
+
+Register each tool under its own name. Here the model can choose which
+collection to search and what to ask. The application sets the filters
+and result limits. Register only the tools the user may access.
+
+```{python}
+#| eval: false
+from chatlas import ChatOllama
+
+with ChatOllama(
+    model="qwen3:4b",
+    system_prompt="Check engineering approvals before recommending a part. Cite the file.",
+) as chat:
+    chat.register_tool(approvals, name="search_approvals")
+    chat.register_tool(quotes, name="search_quotes")
+    chat.chat("Can we replace H70 revision C with Q9 on Alder assemblies?")
+```
+
+This example needs `chatlas>=0.23.0` and an Ollama server with `qwen3:4b` installed.
+The model receives the passages, including their source paths. Keep that in
+mind when choosing a provider. See [Using RAG with chatlas](chatlas-integration.qmd)
+for more options.
+
+```{python}
+store.con.close()
+tmp.cleanup()
+```
+
+## Add semantic search and reranking
+
+For local models, install `raghilda[sentence-transformers]`. Supply the
+embedding provider when creating the store. Choose the reranker at query
+time, either in `retrieve()` or when making the tool.
+
+```{python}
+#| eval: false
+from raghilda.embedding import EmbeddingSentenceTransformers
+from raghilda.reranker import RerankerSentenceTransformers
+
+store = DuckDBStore.from_files("purchasing/", embed=EmbeddingSentenceTransformers())
+reranker = RerankerSentenceTransformers()
+hits = store.retrieve(question, top_k=3, reranker=reranker)
+search = store.as_tool(top_k=3, reranker=reranker)
+```
+
+[Ranking and reranking](ranking-and-reranking.qmd) shows how the two models
+work together. Keyword search can miss short part numbers containing digits.
+Use descriptive terms in your query or [attribute filters](attribute-filters.qmd)
+for exact identifiers.
+
+## Store choices
+
+- `DuckDBStore.from_files(paths, location="buyers.duckdb")` saves the database
+  locally. It builds the BM25 index automatically.
+- `PostgreSQLStore.from_files(paths, con=connection)` indexes the files in
+  PostgreSQL. Pass `embed=` to add vector search.
+- `ChromaDBStore.from_files(paths, name="buyers")` uses ChromaDB's default
+  embedding function unless you pass `embed=`.
+- `OpenAIStore.from_files(paths, name="buyers")` uploads converted documents,
+  origins and attributes to OpenAI for chunking and indexing. OpenAI limits
+  attribute names to 64 characters and string values to 512 characters.
+  The 512-character limit also applies to the file URI after encoding.
+  If the import stops after the store is created, the exception includes the
+  store ID. Use `OpenAIStore.connect(store_id)` to reopen it. OpenAI may still
+  finish indexing a file it has received.
+
+`from_files()` creates a new store once. It doesn't monitor the folder.
+If ingestion fails partway through, earlier writes can remain. To update a
+store, use `ingest()` or `upsert()` and rebuild DuckDB's BM25 index after
+writes with `store.build_index("bm25")`.

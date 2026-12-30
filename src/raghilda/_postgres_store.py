@@ -20,9 +20,12 @@ from ._attributes import (
     merge_attribute_values,
     normalize_attributes_spec,
 )
+from ._files import FileAttributes, read_files
 from ._ranking import candidate_count, fuse, select_chunks
 from ._store import BaseStore, WriteResult
 from .chunk import Chunk, MarkdownChunk, Metric, RetrievedChunk
+from .chunker import MarkdownChunker
+from .crawl import RootsInput
 from .document import ChunkedMarkdownDocument, Document
 from .embedding import EmbeddingProvider, EmbedInputType, embedding_from_config
 from .reranker import Reranker
@@ -148,6 +151,47 @@ class PostgreSQLStore(BaseStore):
         """Close the store's database connection."""
         if self.con and not self.con.closed:
             self.con.close()
+
+    @classmethod
+    def from_files(
+        cls,
+        paths: RootsInput,
+        *,
+        con: ConnectionLike,
+        schema: str = "raghilda",
+        embed: EmbeddingProvider | None = None,
+        attributes: AttributesSchemaSpec | None = None,
+        file_attributes: FileAttributes | None = None,
+    ) -> "PostgreSQLStore":
+        """Create a PostgreSQL store and index local files with MarkdownChunker.
+
+        Parameters
+        ----------
+        paths
+            A file, directory or sequence of paths. Directories are searched
+            recursively for Markdown, text and PDF files. Install `raghilda[pdf]`
+            for PDF conversion.
+        con
+            PostgreSQL connection or connection string.
+        schema
+            Schema for the new store.
+        embed
+            Optional embedding provider for hybrid search. The default is
+            full-text search.
+        attributes
+            Optional attribute schema as in `create()`.
+        file_attributes
+            Function mapping the resolved path of a file to its attributes.
+        """
+        documents = read_files(paths, file_attributes)
+        store = cls.create(con, embed=embed, schema=schema, attributes=attributes)
+        try:
+            store.ingest(documents, prepare=MarkdownChunker().chunk)
+        except BaseException:
+            if isinstance(con, str):
+                store.close()
+            raise
+        return store
 
     @staticmethod
     def create(
@@ -779,6 +823,10 @@ class PostgreSQLStore(BaseStore):
             allowed_columns=self._filterable_columns(),
             column_expr=pg_column_expression,
         )
+        # psycopg2 interprets % even in quoted literals such as file://...%20...
+        # Only the filter is literal SQL. The search terms and limits use %s.
+        if compiled_filter:
+            compiled_filter = compiled_filter.replace("%", "%%")
         columns = "origin, start_index, end_index, char_count, context, chunk_id"
         searches = []
         params: list[Any] = []
