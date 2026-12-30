@@ -32,6 +32,8 @@
 
 ### Fixed
 
+- Interrupting `ingest()` waits for active writes to finish before returning
+  control to the caller.
 - `EmbeddingNVIDIA` now appears in the API reference.
 
 ## 0.2.1

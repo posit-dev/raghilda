@@ -103,7 +103,8 @@ class BaseStore(ABC):
         ``prepare`` is applied, recent non-empty string origins are checked for
         duplicates as the stream is consumed. Duplicate detection is best
         effort: a duplicate raises ``ValueError`` when encountered, after any
-        writes already in flight complete. No rollback is attempted.
+        writes already in flight complete. Interrupting ingestion also waits
+        for in-flight writes to finish. No rollback is attempted.
 
         Returns
         -------
@@ -114,6 +115,7 @@ class BaseStore(ABC):
         """
         assert max_workers >= 1
         stop_event = threading.Event()
+        submission_lock = threading.Lock()
         recent_origins: dict[str, None] = {}
         recent_origins_lock = threading.Lock()
 
@@ -129,8 +131,11 @@ class BaseStore(ABC):
                     recent_origins.pop(next(iter(recent_origins)))
 
         def process_document(item: Any) -> WriteResult[Document]:
-            if stop_event.is_set():
-                raise CancelledError()
+            # A new thread can start before submit() registers it for shutdown.
+            # Wait for registration before touching the document or the store.
+            with submission_lock:
+                if stop_event.is_set():
+                    raise CancelledError()
             document = prepare(item) if prepare is not None else item
             if stop_event.is_set():
                 raise CancelledError()
@@ -146,6 +151,15 @@ class BaseStore(ABC):
         skipped = 0
         exhausted = False
         executor = ThreadPoolExecutor(max_workers=max_workers)
+
+        def submit(item: Any) -> None:
+            with submission_lock:
+                try:
+                    pending.add(executor.submit(process_document, item))
+                except BaseException:
+                    stop_event.set()
+                    raise
+
         try:
             while not exhausted and len(pending) < max_workers:
                 try:
@@ -153,7 +167,7 @@ class BaseStore(ABC):
                 except StopIteration:
                     exhausted = True
                     continue
-                pending.add(executor.submit(process_document, document))
+                submit(document)
 
             while pending:
                 done, pending = wait(pending, return_when=FIRST_COMPLETED)
@@ -187,8 +201,10 @@ class BaseStore(ABC):
                     except StopIteration:
                         exhausted = True
                         continue
-                    pending.add(executor.submit(process_document, document))
-        except Exception:
+                    submit(document)
+        except BaseException:
+            # Even on Ctrl+C, finish active writes before a caller can close
+            # the connection or retry the import.
             stop_event.set()
             for future in pending:
                 future.cancel()
