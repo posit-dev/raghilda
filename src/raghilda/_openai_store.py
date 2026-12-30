@@ -42,6 +42,13 @@ _OPENAI_INTERNAL_ATTRIBUTE_COUNT = 2
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class _Upload:
+    origin: str
+    content: bytes
+    attributes: dict[str, str | int | float | bool]
+
+
 def _ensure_openai_user_attribute_limit(user_attribute_count: int) -> None:
     if (
         user_attribute_count + _OPENAI_INTERNAL_ATTRIBUTE_COUNT
@@ -163,9 +170,10 @@ class OpenAIStore(BaseStore):
         """Create a hosted store and upload local documents for indexing.
 
         Uploads the converted Markdown, file origins and attributes to OpenAI.
-        OpenAI splits and embeds the documents. If ingestion fails or you
-        interrupt it after store creation, the exception includes the store
-        ID for use with `OpenAIStore.connect()`.
+        OpenAI splits and embeds the documents. Each source is uploaded once.
+        If the import fails or you interrupt it after store creation, the
+        exception includes the store ID for use with `OpenAIStore.connect()`.
+        OpenAI may still finish indexing a file it has already received.
 
         Parameters
         ----------
@@ -189,7 +197,10 @@ class OpenAIStore(BaseStore):
             name=name, attributes=attributes, api_key=api_key, base_url=base_url
         )
         try:
-            store.ingest(documents)
+            # The store is empty and DirectoryCrawler yields unique origins.
+            # No need to list existing files before each upload.
+            for document in documents:
+                store._upload(store._prepare_upload(document))
         except BaseException as error:
             error.add_note(
                 f"Created OpenAI vector store {store.store_id} before ingestion stopped."
@@ -343,14 +354,7 @@ class OpenAIStore(BaseStore):
         self._origin_lock_ref_counts: dict[str, int] = {}
         self._origin_locks_guard = threading.Lock()
 
-    def upsert(
-        self,
-        document: Document,
-        *,
-        skip_if_unchanged: bool = True,
-    ) -> WriteResult[MarkdownDocument]:
-        # Upload the document content as a file to the vector store
-        # create a temporary file, write the content to it, and upload it
+    def _prepare_upload(self, document: Document) -> _Upload:
         if not isinstance(document, MarkdownDocument):
             raise TypeError("Only MarkdownDocument is supported for OpenAIStore")
         if not isinstance(document.origin, str) or not document.origin:
@@ -363,17 +367,47 @@ class OpenAIStore(BaseStore):
             attributes_spec=self.attributes_spec,
             sources=[document.attributes],
         )
-        user_file_attributes = _normalize_openai_attributes(resolved_attributes)
-        _ensure_openai_user_attribute_limit(len(user_file_attributes))
+        attributes = _normalize_openai_attributes(resolved_attributes)
+        _ensure_openai_user_attribute_limit(len(attributes))
+        content = document.content.encode("utf-8")
+        attributes[_INTERNAL_ORIGIN_ATTRIBUTE_KEY] = document.origin
+        attributes[_INTERNAL_CONTENT_HASH_ATTRIBUTE_KEY] = hashlib.sha256(
+            content
+        ).hexdigest()
+        return _Upload(document.origin, content, attributes)
 
-        with self._origin_lock(document.origin):
-            content_hash = hashlib.sha256(document.content.encode("utf-8")).hexdigest()
+    def _upload(self, upload: _Upload) -> str:
+        file = self.client.vector_stores.files.upload_and_poll(
+            file=(upload.origin + ".md", upload.content),
+            vector_store_id=self.store_id,
+            attributes=upload.attributes,
+        )
+        file_id = getattr(file, "id", None)
+        if file_id is None:
+            raise ValueError("OpenAI upload response missing file id.")
+        # The SDK returns failed jobs too. Check the result before removing
+        # any previously indexed version of this document.
+        if file.status != "completed":
+            message = f"OpenAI indexing {file.status} for {upload.origin} ({file_id})"
+            if file.last_error is not None:
+                message += f". {file.last_error.message}"
+            raise RuntimeError(message)
+        return file_id
+
+    def upsert(
+        self,
+        document: Document,
+        *,
+        skip_if_unchanged: bool = True,
+    ) -> WriteResult[MarkdownDocument]:
+        upload = self._prepare_upload(document)
+        with self._origin_lock(upload.origin):
             # Only indexed files can be skipped or replaced. Failed uploads
             # are safe to clean up once we have a working copy.
             indexed_files = []
             failed_files = []
             for entry in self._iter_vector_store_files():
-                if not self._matches_existing_origin(entry, document.origin):
+                if not self._matches_existing_origin(entry, upload.origin):
                     continue
                 # A previous call may have lost its connection while polling.
                 if entry.status == "in_progress":
@@ -385,19 +419,13 @@ class OpenAIStore(BaseStore):
                 elif entry.status in ("failed", "cancelled"):
                     failed_files.append(entry)
             matching_files = [
-                vector_store_file
-                for vector_store_file in indexed_files
-                if self._openai_file_matches_insert_request(
-                    vector_store_file=vector_store_file,
-                    expected_content_hash=content_hash,
-                    expected_user_attributes=user_file_attributes,
-                )
+                entry for entry in indexed_files if self._matches_upload(entry, upload)
             ]
             replaced_document = None
             if skip_if_unchanged and matching_files:
                 keep_file = self._select_primary_vector_store_file(matching_files)
                 duplicates = [f for f in indexed_files if f.id != keep_file.id]
-                self._discard_files(document.origin, duplicates + failed_files)
+                self._discard_files(upload.origin, duplicates + failed_files)
                 current_document = self._snapshot_document_from_file(keep_file)
                 if current_document is None:
                     current_document = MarkdownDocument(
@@ -415,34 +443,7 @@ class OpenAIStore(BaseStore):
                     self._select_primary_vector_store_file(indexed_files)
                 )
 
-            file_attributes = {
-                **user_file_attributes,
-                _INTERNAL_ORIGIN_ATTRIBUTE_KEY: document.origin,
-                _INTERNAL_CONTENT_HASH_ATTRIBUTE_KEY: content_hash,
-            }
-
-            file = (document.origin + ".md", document.content.encode("utf-8"))
-            if file_attributes:
-                uploaded_file = self.client.vector_stores.files.upload_and_poll(
-                    file=file,
-                    vector_store_id=self.store_id,
-                    attributes=file_attributes,
-                )
-            else:
-                uploaded_file = self.client.vector_stores.files.upload_and_poll(
-                    file=file,
-                    vector_store_id=self.store_id,
-                )
-            uploaded_file_id = getattr(uploaded_file, "id", None)
-            if uploaded_file_id is None:
-                raise ValueError("OpenAI upload response missing file id.")
-            # The SDK returns failed jobs from upload_and_poll(). Check before
-            # removing any previously indexed version of this document.
-            if uploaded_file.status != "completed":
-                message = f"OpenAI indexing {uploaded_file.status} for {document.origin} ({uploaded_file_id})"
-                if uploaded_file.last_error is not None:
-                    message += f". {uploaded_file.last_error.message}"
-                raise RuntimeError(message)
+            uploaded_file_id = self._upload(upload)
             if indexed_files:
                 try:
                     for vector_store_file in indexed_files:
@@ -464,7 +465,7 @@ class OpenAIStore(BaseStore):
                             cleanup_error,
                         )
                     raise
-            self._discard_files(document.origin, failed_files)
+            self._discard_files(upload.origin, failed_files)
             current_document = MarkdownDocument(
                 origin=document.origin,
                 content=document.content,
@@ -515,23 +516,12 @@ class OpenAIStore(BaseStore):
                 else:
                     self._origin_lock_ref_counts[origin] = remaining
 
-    def _openai_file_matches_insert_request(
-        self,
-        *,
-        vector_store_file: Any,
-        expected_content_hash: str,
-        expected_user_attributes: Mapping[str, str | int | float | bool],
-    ) -> bool:
-        attributes = dict(getattr(vector_store_file, "attributes", None) or {})
-        if (
-            attributes.get(_INTERNAL_CONTENT_HASH_ATTRIBUTE_KEY)
-            != expected_content_hash
-        ):
-            return False
-        for key in self.attributes_schema:
-            if attributes.get(key) != expected_user_attributes.get(key):
-                return False
-        return True
+    def _matches_upload(self, entry: Any, upload: _Upload) -> bool:
+        attributes = entry.attributes or {}
+        return all(
+            attributes.get(key) == upload.attributes.get(key)
+            for key in (_INTERNAL_CONTENT_HASH_ATTRIBUTE_KEY, *self.attributes_schema)
+        )
 
     def _select_primary_vector_store_file(
         self, vector_store_files: Sequence[Any]

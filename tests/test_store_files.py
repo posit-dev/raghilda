@@ -96,6 +96,40 @@ def openai_client(monkeypatch):
     return client
 
 
+def test_openai_from_files_inserts_each_origin_once_without_listing(
+    openai_client, tmp_path
+):
+    memo = tmp_path / "memo.md"
+    memo.write_text("Birch only.")
+    (tmp_path / "quote.txt").write_text("Forty latches.")
+    files = openai_client.vector_stores.files
+
+    store = OpenAIStore.from_files(
+        [tmp_path, memo],
+        name="buyers",
+        attributes={"kind": str},
+        file_attributes=lambda path: {"kind": path.stem},
+    )
+    files.list.assert_not_called()
+    uploads = files.upload_and_poll.call_args_list
+    assert [call.kwargs["attributes"]["kind"] for call in uploads] == ["memo", "quote"]
+
+    # An ordinary refresh must recognize the document from the initial import.
+    files.list.return_value.data = [
+        SimpleNamespace(
+            id="memo", status="completed", attributes=uploads[0].kwargs["attributes"]
+        )
+    ]
+    openai_client.files.content.return_value.content = memo.read_bytes()
+    doc = MarkdownDocument(
+        origin=memo.resolve().as_uri(),
+        content=memo.read_text(),
+        attributes={"kind": "memo"},
+    )
+    assert store.upsert(doc).action == "skipped"
+    assert files.upload_and_poll.call_count == 2
+
+
 def test_openai_from_files_reports_indexing_failure_and_allows_retry(
     openai_client, tmp_path
 ):
